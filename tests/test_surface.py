@@ -94,9 +94,9 @@ def test_skip_names_match_the_detector() -> None:
     assert SKIP_DIRECTORY_NAMES == _SKIP_DIRS
 
 
-def test_registry_lists_surface_and_semgrep() -> None:
+def test_registry_lists_surface_semgrep_and_osv() -> None:
     scanners = builtin_scanners()
-    assert [item.name for item in scanners] == ["surface", "semgrep"]
+    assert [item.name for item in scanners] == ["surface", "semgrep", "osv"]
     assert [item.format_id for item in renderers()] == ["json", "markdown"]
     scanner = scanners[0]
     assert scanner.version == __version__
@@ -136,6 +136,12 @@ def test_registry_lists_surface_and_semgrep() -> None:
     assert semgrep.timeout_s == 300
     assert semgrep.scope.value == "root"
     assert semgrep.modes == frozenset({"static"})
+    osv = scanners[2]
+    assert osv.version == __version__
+    assert osv.rule_pack_version is None
+    assert osv.timeout_s == 300
+    assert osv.scope.value == "root"
+    assert osv.modes == frozenset({"static"})
 
 
 def test_recommendation_rows_have_no_sketches() -> None:
