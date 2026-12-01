@@ -1,8 +1,8 @@
 """Explicit scanner registration.
 
-Milestone 1 does not read entry points. Surface, Semgrep, JSON, and Markdown
-are registered here. ``builtin_scanners`` applies the timeout ceiling.
-The engine does not clamp a timeout that reaches ``run_scan`` directly.
+Registration does not read entry points. Surface, Semgrep, OSV-Scanner, JSON,
+and Markdown are registered here. ``builtin_scanners`` applies the timeout
+ceiling. The engine does not clamp a timeout that reaches ``run_scan`` directly.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from sentinel.errors import UsageError
 from sentinel.protocols import ReportRenderer, Scanner
 from sentinel.reports.json_report import JsonReportRenderer
 from sentinel.reports.markdown_report import MarkdownReportRenderer
+from sentinel.scanners.osv import OsvScanner
 from sentinel.scanners.semgrep import SemgrepScanner
 from sentinel.scanners.surface import SurfaceScanner
 
@@ -21,8 +22,8 @@ _DYNAMIC_TIMEOUT_S = 180
 
 
 def builtin_scanners() -> tuple[Scanner, ...]:
-    """Return the milestone 1 scanners, surface first and semgrep second."""
-    selected: tuple[Scanner, ...] = (SurfaceScanner(), SemgrepScanner())
+    """Return surface, semgrep, and osv, in that order."""
+    selected: tuple[Scanner, ...] = (SurfaceScanner(), SemgrepScanner(), OsvScanner())
     enforce_registration(selected)
     return selected
 
