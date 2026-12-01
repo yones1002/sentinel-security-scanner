@@ -465,6 +465,19 @@ def _install_ready_semgrep(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sentinel.scanners.semgrep.SemgrepScanner.scan", scan)
 
 
+def _install_ready_osv(monkeypatch: pytest.MonkeyPatch) -> None:
+    def probe(self: object, ctx: object) -> ProbeResult:
+        del self, ctx
+        return ProbeResult(True, "osv-scanner 2.7.1", None)
+
+    def scan(self: object, ctx: object, target: object) -> ScanPluginResult:
+        del self, ctx, target
+        return ScanPluginResult(findings=())
+
+    monkeypatch.setattr("sentinel.scanners.osv.OsvScanner.probe", probe)
+    monkeypatch.setattr("sentinel.scanners.osv.OsvScanner.scan", scan)
+
+
 def test_missing_semgrep_stays_success_until_strict_tools(tmp_path: Path) -> None:
     target = tmp_path / "tree"
     target.mkdir()
@@ -539,6 +552,7 @@ def test_depth_and_file_caps_do_not_set_strict_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _install_ready_semgrep(monkeypatch)
+    _install_ready_osv(monkeypatch)
     deep = tmp_path / "deep"
     deep.mkdir()
     nested = deep.joinpath(*(str(level) for level in range(1, 10)))
