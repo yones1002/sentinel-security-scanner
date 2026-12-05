@@ -167,7 +167,7 @@ class TrivyScanner:
             completed = _spawn(argv, ctx, timeout=self.timeout_s)
         except OSError as exc:
             raise ScannerError("trivy could not be started") from exc
-        parsed = _parse_document(completed.stdout)
+        parsed = _parse_document(completed.stdout, exit_code=completed.returncode)
         if parsed is None:
             return ScanPluginResult(
                 findings=(),
@@ -407,12 +407,21 @@ def _references(value: object) -> list[str]:
     return [value]
 
 
-def _parse_document(stdout: bytes) -> dict[str, object] | None:
+def _parse_document(stdout: bytes, *, exit_code: int) -> dict[str, object] | None:
+    """Accept one JSON object. A missing or null ``Results`` is empty on exit 0."""
+
     try:
         parsed = json.loads(stdout.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
-    if not isinstance(parsed, dict) or not isinstance(parsed.get("Results"), list):
+    if not isinstance(parsed, dict):
+        return None
+    if "Results" not in parsed or parsed["Results"] is None:
+        if exit_code != 0:
+            return None
+        parsed["Results"] = []
+        return parsed
+    if not isinstance(parsed["Results"], list):
         return None
     return parsed
 

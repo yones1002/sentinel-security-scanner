@@ -758,15 +758,135 @@ def test_non_json_is_a_failed_skip(
     ]
 
 
-def test_object_without_results_is_non_json(
+def test_lowercase_results_key_is_an_empty_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ctx, script = _ready(tmp_path, b'{"results": []}\n')
     _use_fake(monkeypatch, script)
     report = _run(ctx)
+    assert report.findings == []
+    assert report.scanners.skipped == []
+    assert report.scanners.executed[0].status == "executed"
+    assert report.scanners.executed[0].finding_count == 0
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"{}\n",
+        b'{"Results": null}\n',
+    ],
+)
+def test_missing_or_null_results_are_an_empty_scan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: bytes,
+) -> None:
+    ctx, script = _ready(tmp_path, payload)
+    _use_fake(monkeypatch, script)
+    report = _run(ctx)
+    assert report.findings == []
+    assert report.scanners.skipped == []
+    assert report.scanners.executed[0].status == "executed"
+    assert report.scanners.executed[0].finding_count == 0
+    assert BUNDLE_LIMITATION not in report.limitations
+
+
+def test_clean_trivy_document_records_the_embedded_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = (
+        b'{"SchemaVersion":2,"Trivy":{"Version":"0.76.2"},'
+        b'"ReportID":"6f1c2a40-7b4e-4d1a-9c3e-1a2b3c4d5e6f",'
+        b'"CreatedAt":"2026-12-01T16:32:08+03:30",'
+        b'"ArtifactName":"repo","ArtifactType":"filesystem"}\n'
+    )
+    stderr = (
+        "INFO [misconfig] Misconfiguration scanning is enabled\n"
+        "INFO [checks-client] No downloadable checks were loaded as "
+        "--skip-check-update is enabled, loading from existing cache...\n"
+        "ERROR [misconfig] Falling back to embedded checks "
+        'err="failed to check cache: cache does not exist"\n'
+    )
+    ctx, script = _ready(tmp_path, payload, code=0, stderr=stderr.encode())
+    _use_fake(monkeypatch, script)
+    report = _run(ctx)
+    assert report.findings == []
+    assert report.scanners.skipped == []
+    assert report.scanners.executed[0].status == "executed"
+    assert report.scanners.executed[0].finding_count == 0
+    assert report.scanners.executed[0].reason is None
+    assert report.limitations == [BUNDLE_LIMITATION]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"[]\n",
+        b"null\n",
+        b'"text"\n',
+        b"1\n",
+    ],
+)
+def test_non_object_json_is_a_failed_skip(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: bytes,
+) -> None:
+    ctx, script = _ready(tmp_path, payload)
+    _use_fake(monkeypatch, script)
+    report = _run(ctx)
+    assert report.findings == []
     assert [(item.reason, item.failed) for item in report.scanners.skipped] == [
         (NON_JSON_REASON, True)
     ]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b'{"Results": {}}\n',
+        b'{"Results": "Dockerfile"}\n',
+        b'{"Results": 1}\n',
+        b'{"Results": false}\n',
+    ],
+)
+def test_invalid_results_type_is_a_failed_skip(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: bytes,
+) -> None:
+    ctx, script = _ready(tmp_path, payload)
+    _use_fake(monkeypatch, script)
+    report = _run(ctx)
+    assert report.findings == []
+    assert [(item.reason, item.failed) for item in report.scanners.skipped] == [
+        (NON_JSON_REASON, True)
+    ]
+    assert BUNDLE_LIMITATION not in report.limitations
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"{}\n",
+        b'{"Results": null}\n',
+    ],
+)
+def test_nonzero_exit_without_a_results_list_stays_a_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: bytes,
+) -> None:
+    stderr = b"ERROR [misconfig] Falling back to embedded checks\n"
+    ctx, script = _ready(tmp_path, payload, code=2, stderr=stderr)
+    _use_fake(monkeypatch, script)
+    report = _run(ctx)
+    assert report.findings == []
+    assert [(item.reason, item.failed) for item in report.scanners.skipped] == [
+        (NON_JSON_REASON, True)
+    ]
+    assert BUNDLE_LIMITATION not in report.limitations
 
 
 def test_fallback_line_keeps_findings_and_records_the_limitation(
