@@ -178,8 +178,10 @@ def run_scan(
     """Run the selected scanners. ``ScannerError`` becomes a failed skip.
 
     When ``store`` is not None, the finished report is persisted before this
-    function returns. ``extra_limitations`` are appended after scanner notes
-    and are included in that stored report. ``UnavailableDynamicRuntime.prepare``
+    function returns. After collapse, a fingerprint listed in
+    ``config.ignores`` is removed from that report. The first matching rule
+    supplies the reason. ``extra_limitations`` are appended after those notes
+    and are included in the stored report. ``UnavailableDynamicRuntime.prepare``
     is not caught.
     """
     started = time.monotonic()
@@ -223,6 +225,8 @@ def run_scan(
             watch_strict=False,
         )
     findings = _collapse(build)
+    findings, suppressed = _suppress_ignored(findings, ctx.config.ignores)
+    build.limitations.extend(suppressed)
     for note in extra_limitations:
         if note not in build.limitations:
             build.limitations.append(note)
@@ -735,6 +739,41 @@ def _may_record_sent(record: RequestRecord, *, confirm: bool) -> bool:
     if klass == "ambiguous":
         return confirm
     return klass == "read_candidate"
+
+
+def _suppress_ignored(
+    findings: list[Finding],
+    ignores: Sequence[object],
+) -> tuple[list[Finding], list[str]]:
+    """Remove findings matched by an operator fingerprint rule.
+
+    ``ignores`` stays in table order. The first rule for a fingerprint supplies
+    the limitation reason. Later rules for that fingerprint are not used.
+    Scanner rows are not rewritten, so ``finding_count`` stays the collapsed
+    count.
+    """
+
+    reasons = _first_ignore_reasons(ignores)
+    if not reasons:
+        return findings, []
+    kept: list[Finding] = []
+    notes: list[str] = []
+    for finding in findings:
+        reason = reasons.get(finding.fingerprint)
+        if reason is None:
+            kept.append(finding)
+            continue
+        notes.append(f"suppressed fingerprint {finding.fingerprint} ({reason})")
+    return kept, notes
+
+
+def _first_ignore_reasons(ignores: Sequence[object]) -> dict[str, str]:
+    reasons: dict[str, str] = {}
+    for rule in ignores:
+        fingerprint_hex = rule.fingerprint
+        if fingerprint_hex not in reasons:
+            reasons[fingerprint_hex] = rule.reason
+    return reasons
 
 
 def _collapse(build: _ReportBuild) -> list[Finding]:
