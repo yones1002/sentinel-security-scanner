@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sentinel scan</title>
+  <style>
+    body { font-family: sans-serif; margin: 1.5rem; }
+    table { border-collapse: collapse; margin: 0.5rem 0 1rem; }
+    th, td { border: 1px solid #ccc; padding: 0.25rem 0.5rem; text-align: left; vertical-align: top; }
+    h1, h2, h3 { margin-bottom: 0.4rem; }
+  </style>
+</head>
+<body>
+  <h1>Sentinel scan</h1>
+  <p>Scan: 00000000-0000-4000-8000-000000000001</p>
+
+  <h2>Summary</h2>
+  <table>
+    <tbody>
+      <tr><th>Target</th><td>tests/fixtures/monorepo_tiny</td></tr>
+      <tr><th>URL</th><td>None.</td></tr>
+      <tr><th>Mode</th><td>static</td></tr>
+      <tr><th>Started</th><td>2026-01-01T00:00:00+00:00</td></tr>
+      <tr><th>Finished</th><td>2026-01-01T00:00:00+00:00</td></tr>
+      <tr><th>Duration</th><td>0 ms</td></tr>
+      <tr><th>Strict failure</th><td>false</td></tr>
+      <tr><th>Sentinel</th><td>0.0.1</td></tr>
+      <tr><th>Fingerprint version</th><td>v1</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Totals</h2>
+  <table>
+    <thead>
+      <tr><th>Severity</th><th>Count</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>critical</td><td>0</td></tr>
+      <tr><td>high</td><td>1</td></tr>
+      <tr><td>medium</td><td>0</td></tr>
+      <tr><td>low</td><td>0</td></tr>
+      <tr><td>informational</td><td>0</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Components</h2>
+
+
+      <h3>Component 1</h3>
+      <table>
+        <tbody>
+          <tr><th>Component id</th><td>.</td></tr>
+          <tr><th>Kind</th><td>application</td></tr>
+          <tr><th>Languages</th><td>go</td></tr>
+          <tr><th>Frameworks</th><td>None.</td></tr>
+          <tr><th>Evidence</th><td>go.mod</td></tr>
+        </tbody>
+      </table>
+
+      <h3>Component 2</h3>
+      <table>
+        <tbody>
+          <tr><th>Component id</th><td>apps/api</td></tr>
+          <tr><th>Kind</th><td>application</td></tr>
+          <tr><th>Languages</th><td>php</td></tr>
+          <tr><th>Frameworks</th><td>laravel</td></tr>
+          <tr><th>Evidence</th><td>apps/api/composer.json, apps/api/artisan</td></tr>
+        </tbody>
+      </table>
+
+
+
+  <h2>Executed scanners</h2>
+
+
+      <h3>Executed 1</h3>
+      <table>
+        <tbody>
+          <tr><th>Name</th><td>surface</td></tr>
+          <tr><th>Version</th><td>0.0.1</td></tr>
+          <tr><th>Rule pack</th><td>surface-1</td></tr>
+          <tr><th>Tool version</th><td>0.0.1</td></tr>
+          <tr><th>Duration</th><td>0 ms</td></tr>
+          <tr><th>Status</th><td>executed</td></tr>
+          <tr><th>Finding count</th><td>1</td></tr>
+          <tr><th>Reason</th><td>None.</td></tr>
+        </tbody>
+      </table>
+
+
+
+  <h2>Skipped scanners</h2>
+
+    <p>None.</p>
+
+
+  <h2>Limitations</h2>
+
+    <p>None.</p>
+
+
+  <h2>Dynamic requests</h2>
+  <h3>Sent</h3>
+
+    <p>None.</p>
+
+  <section id="withheld">
+    <h3>Withheld</h3>
+    <p>Withheld requests are not findings.</p>
+
+      <p>None.</p>
+
+  </section>
+
+  <section id="findings">
+    <h2>Findings</h2>
+
+
+        <h3>Finding 1</h3>
+        <table>
+          <tbody>
+            <tr><th>Title</th><td>Environment file is present in the tree</td></tr>
+            <tr><th>Severity</th><td>high</td></tr>
+            <tr><th>Confidence</th><td>high</td></tr>
+            <tr><th>Kind</th><td>misconfiguration</td></tr>
+            <tr><th>Component id</th><td>apps/api</td></tr>
+            <tr><th>Path</th><td>apps/api/.env</td></tr>
+            <tr><th>Line</th><td>None.</td></tr>
+            <tr><th>Endpoint</th><td>None.</td></tr>
+            <tr><th>Explanation</th><td>A file named .env was found. Contents were not read or stored.</td></tr>
+            <tr><th>Evidence scanner</th><td>surface</td></tr>
+            <tr><th>Evidence version</th><td>0.0.1</td></tr>
+            <tr><th>Rule id</th><td>sentinel.surface.env-file</td></tr>
+            <tr><th>Summary</th><td>filename matched .env</td></tr>
+            <tr><th>Snippet</th><td>None.</td></tr>
+            <tr><th>What is wrong</th><td>A dotenv file is inside the scanned tree.</td></tr>
+            <tr><th>Why dangerous</th><td>These files often hold credentials and are easy to commit or to publish into an image.</td></tr>
+            <tr><th>Where</th><td>apps/api/.env</td></tr>
+            <tr><th>Recommended fix</th><td>Keep real environment files out of the tree and out of images. Commit only a template with placeholder keys.</td></tr>
+            <tr><th>Secure sketch</th><td>None.</td></tr>
+            <tr><th>Sketch language</th><td>None.</td></tr>
+            <tr><th>How to verify</th><td>Re-run sentinel scan on this path and confirm rule sentinel.surface.env-file is absent for apps/api/.env.</td></tr>
+          </tbody>
+        </table>
+
+
+  </section>
+</body>
+</html>

@@ -1,74 +1,71 @@
 # Sentinel
 
-Sentinel is a defensive application security scanner for source trees and local services the operator owns. Python is the language Sentinel is written in. Projects under analysis may use other languages.
+Sentinel is a local defensive security scanner for project trees the operator owns or is authorized to inspect. This build performs static scans. Without external binaries, the built-in surface scanner detects selected sensitive filenames and deployment-file literals; stack detection identifies components. A match is an observation, not proof of exploitability. Sentinel does not claim general SQL injection, XSS, RCE, or authentication-flaw coverage. Dynamic scanning and URL fetching are `specified, not implemented`.
 
-**Scanning is not implemented.** The only working command in this repository is `sentinel version`.
+## Current commands
 
-The approved design is [docs/sentinel-architecture.md](docs/sentinel-architecture.md). This tree follows that document's PR plan. Pull request 1 is the package skeleton, the version command, and continuous integration.
+- `sentinel version` prints the package version.
+- `sentinel detect PATH` lists detected components.
+- `sentinel plugins list` shows registered scanners and their availability.
+- `sentinel scan PATH` runs a static scan and prints Markdown by default. `--format json`, `--output PATH`, `--fail-on SEVERITY`, and `--strict-tools` are supported.
+- `sentinel scan PATH --history` saves the scan in local SQLite history. `sentinel scan PATH --compare SCAN_ID` compares the new report with a stored baseline.
+- `sentinel report --scan-id ID` loads a stored report. `--compare OTHER_ID`, `--format json`, and `--output PATH` are supported.
 
-## Status
+`--dynamic`, `--all`, and `--url` do not perform a scan in this build. The Jinja2 HTML renderer exists and produces an offline report with escaping and no external assets or network dependency, but **`--format html` is not yet available through the CLI**. The [example HTML report](docs/examples/monorepo-report.html) comes from an actual synthetic fixture scan.
 
-The table below is the architecture support matrix. A cell is either `specified, not implemented` or `not planned in milestones 1–6`. No scanner is built.
+## Install and optional tools
 
-Universal checks, each `specified, not implemented`, are not repeated as framework-specific analyzers:
+Python 3.12 or newer is required. Core Python dependencies are Pydantic and Typer.
 
-- Surface filename and literal rules, milestone 1, are `specified, not implemented`.
-- Semgrep, milestone 1, only when the operator has a local config, is `specified, not implemented`.
-- OSV-Scanner lockfile advisories, milestone 2, are `specified, not implemented`.
-- Trivy misconfiguration checks, milestone 2, are `specified, not implemented`.
-- Origin-level dynamic checks, milestones 4 and 5, are `specified, not implemented`.
+```bash
+python -m pip install .
+# For development and HTML renderer tests:
+python -m pip install -e ".[dev]"
+# For direct use of the optional HTML renderer:
+python -m pip install ".[html]"
+```
+
+Semgrep, OSV-Scanner, Trivy, and Bandit are optional **external binaries**, not Python dependencies of Sentinel. Semgrep also needs a local ruleset. An unavailable or skipped tool reduces actual scan coverage; inspect each report's executed scanners, skipped scanners, and limitations. `--strict-tools` makes selected tool failures affect the exit code. The built-in surface scanner still works without those binaries.
+
+## Design support matrix
+
+This is the design-contract matrix from [the architecture](docs/sentinel-architecture.md#support-matrix), copied also to [supported technologies](docs/supported-tech.md). Its status words describe planned coverage and do not say that the checks are available today. Universal checks are listed separately from framework-specific analyzers:
+
+- Surface filename and literal rules, milestone 1, one root scan: `sentinel.surface.env-file`, `sentinel.surface.private-key-filename`, `sentinel.surface.vcs-metadata`, `sentinel.surface.compose-docker-sock`, `sentinel.surface.compose-privileged`, `sentinel.surface.k8s-host-network`, `sentinel.surface.world-writable`. `sentinel.surface.wp-config-in-tree` is the WordPress row, not this list.
+- Semgrep, milestone 1, one root scan, only when the operator has a local config. It is not a per-framework analyzer.
+- OSV-Scanner, milestone 2, lockfile advisories for the whole tree. CVE values are copied from tool output only.
+- Trivy misconfig, milestone 2, whole tree. It does not set `cve`.
+- Origin-level dynamic checks, not tied to a framework: admission-classified passive HTTP in milestone 4 (headers, cookie flags, one CORS GET, the fixed path list), then OpenAPI safe-method operations, the configured auth-boundary list, and the bounded rate-limit observation in milestone 5. A row below says "origin-level only" when those checks can run because a start plan or `--url` exists. It does not mean the framework has its own dynamic analyzer.
 
 | Row | Detection | Static checks | Dynamic start | Dynamic checks | Status today |
 | --- | --- | --- | --- | --- | --- |
-| Laravel | Milestone 1 marker rules. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | Milestone 4 allowlist when `artisan` and `vendor/` both exist. specified, not implemented. | No Laravel-specific dynamic check. Origin-level checks apply only if that plan starts. specified, not implemented. | specified, not implemented |
-| WordPress | Milestone 1 core markers. specified, not implemented. | Filename check for `wp-config.php` only. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
-| Plain PHP | Milestone 1, and only a WordPress plugin directory when core markers are absent. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
-| Go | Milestone 1 `go.mod`. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
-| Django | Milestone 1 `manage.py` or a `django` dependency. specified, not implemented. | None beyond the universal surface scanner. A Django rule pack is not planned in milestones 1–6. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
-| Flask | Milestone 1 `flask` dependency. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | Milestone 1 planner and milestone 4 runner for one module-level `Flask()` assignment. specified, not implemented. | No Flask-specific dynamic check. specified, not implemented. | specified, not implemented |
-| FastAPI | Milestone 1 `fastapi` dependency. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | Milestone 1 planner and milestone 4 runner for one module-level `FastAPI()` assignment. specified, not implemented. | No FastAPI-specific dynamic check. specified, not implemented. | specified, not implemented |
-| Plain Python | Milestone 1 Python manifest, frameworks empty. specified, not implemented. | Bandit fallback, milestone 2, only when Semgrep did not run. specified, not implemented. | Only when the Flask or FastAPI start rule matches. specified, not implemented. | No Python-specific dynamic analyzer. specified, not implemented. | specified, not implemented |
-| Express | Milestone 1 exact `express` dependency. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | An Express-specific start is not planned in milestones 1–6. The plain Node plan may apply. specified, not implemented. | No Express-specific dynamic check. specified, not implemented. | specified, not implemented |
-| NestJS | Milestone 1 exact `@nestjs/core` dependency. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
-| Plain Node | Milestone 1 bare `package.json`. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | Milestone 4 `node server.js` or `node index.js`. specified, not implemented. | No Node-specific dynamic check. specified, not implemented. | specified, not implemented |
-| Spring Boot | Milestone 1 Maven or Gradle Spring Boot markers. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
-| ASP.NET Core | Milestone 1 web SDK markers. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
-| Rails | Milestone 1 `rails` gem plus a route or `bin/rails` file. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
-| React | Milestone 1 exact `react` dependency, omitted when an application framework matches the same directory. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
-| Vue | Milestone 1 exact `vue` dependency. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
-| Angular | Milestone 1 `@angular/core` or `angular.json`. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
-| Repository root | Milestone 1 synthetic root component when no rule selects the root. specified, not implemented. | The universal surface scanner runs once here. specified, not implemented. | A start plan exists only when the root itself matches an allowlisted plan. specified, not implemented. | Path-mode origin checks use the root when it was not suppressed. specified, not implemented. | specified, not implemented |
+| Laravel | Milestone 1: `composer.json` key `laravel/framework` and `artisan`. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | Milestone 4 allowlist when `artisan` and `vendor/` both exist: `php artisan serve`. specified, not implemented. | No Laravel-specific dynamic check. Origin-level checks apply only if that plan starts. specified, not implemented. | specified, not implemented |
+| WordPress | Milestone 1: `wp-config.php`, `wp-settings.php`, or both `wp-includes/` and `wp-content/`. specified, not implemented. | `sentinel.surface.wp-config-in-tree` only (filename, secrets not read). specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
+| Plain PHP | Milestone 1, and only `wp-content/plugins/<one segment>` when no core marker matches that directory or an ancestor. A directory that merely contains `.php` is not a component. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
+| Go | Milestone 1: `go.mod`, kind `application`, no framework enum. specified, not implemented. | None beyond the universal surface scanner. No Go analyzer. specified, not implemented. | not planned in milestones 1–6. `build_spec` rejects `tmpfs_exec`. | not planned in milestones 1–6. | specified, not implemented |
+| Django | Milestone 1: `manage.py` or a manifest dependency named `django`. specified, not implemented. | None beyond the universal surface scanner. That surface coverage is specified, not implemented. Bandit, when it runs, is the plain-Python fallback, not a Django rule pack. A Django rule pack is not planned in milestones 1–6. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
+| Flask | Milestone 1: manifest dependency named `flask`. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | Milestone 1 planner and milestone 4 runner when the `ast` rule finds one module-level `Flask()` assignment. specified, not implemented. | No Flask-specific dynamic check. Origin-level checks apply only if that plan starts. specified, not implemented. | specified, not implemented |
+| FastAPI | Milestone 1: manifest dependency named `fastapi`. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | Milestone 1 planner and milestone 4 runner when the `ast` rule finds one module-level `FastAPI()` assignment. specified, not implemented. | No FastAPI-specific dynamic check. Origin-level checks apply only if that plan starts. specified, not implemented. | specified, not implemented |
+| Plain Python | Milestone 1: `pyproject.toml`, `requirements.txt`, `setup.py`, or `Pipfile`, frameworks empty. specified, not implemented. | Bandit fallback, milestone 2, only when Semgrep did not run. That is the Python fallback, not a framework analyzer. specified, not implemented. | Only when the `ast` rule matches Flask or FastAPI in that component (see those rows). That plan is specified, not implemented. Otherwise not planned in milestones 1–6. | No Python-specific dynamic analyzer. Origin-level checks apply only when a plan exists. specified, not implemented. | specified, not implemented |
+| Express | Milestone 1: exact `package.json` key `express`. React in the same file is omitted. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | No Express launcher. Milestone 4 may run `node server.js` or `node index.js` when that file exists (plain Node row). That Node plan is specified, not implemented. An Express-specific start is not planned in milestones 1–6. | No Express-specific dynamic check. Origin-level checks apply only if the Node plan starts. specified, not implemented. | specified, not implemented |
+| NestJS | Milestone 1: exact key `@nestjs/core`. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. TypeScript-only sources and `npm` / `yarn` / `pnpm` / `npx` are refused. | not planned in milestones 1–6. | specified, not implemented |
+| Plain Node | Milestone 1: bare `package.json`, languages JavaScript. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | Milestone 4: `node server.js`, or `node index.js` when `server.js` is absent. specified, not implemented. | No Node-specific dynamic check. Origin-level checks apply only if that plan starts. specified, not implemented. | specified, not implemented |
+| Spring Boot | Milestone 1: `pom.xml` or Gradle file contains `spring-boot` or `springframework.boot`. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
+| ASP.NET Core | Milestone 1: `*.csproj` or `*.sln` with `Microsoft.NET.Sdk.Web` or `Microsoft.AspNetCore`. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
+| Rails | Milestone 1: `Gemfile` gem `rails` and `config/routes.rb` or `bin/rails`. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
+| React | Milestone 1: exact key `react`. Omitted when an application framework matched the same directory. Otherwise kind `frontend`. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
+| Vue | Milestone 1: exact key `vue`. Same omission rule as React. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
+| Angular | Milestone 1: exact key `@angular/core` or `angular.json`. Same omission rule as React. specified, not implemented. | None beyond the universal surface scanner. specified, not implemented. | not planned in milestones 1–6. | not planned in milestones 1–6. | specified, not implemented |
+| Repository root | Milestone 1: synthetic `component_id="."`, kind `repository`, when no rule selected the root. Languages are the union of children. specified, not implemented. | The universal surface scanner runs once here. That is not a second analyzer. specified, not implemented. | The root is a start target only when the root directory itself matches an allowlisted plan. That case is specified, not implemented. Otherwise not planned in milestones 1–6. | Path-mode origin checks use `"."` when it was not suppressed. URL mode uses the synthetic `url` component, not this row. specified, not implemented. | specified, not implemented |
 
-## Requirements
+## Security boundaries
 
-Python 3.12 or 3.13.
+Static scans read the original target tree. Sentinel confines its own reads, but external tools keep the current user's file permissions; inspect only authorized trees and account for tool trust. In-repository configuration cannot grant authorization or enable network checks. Sentinel does not modify the target or validate discovered credentials. See the [security model](docs/security-model.md) and [full architecture](docs/sentinel-architecture.md).
 
-Runtime dependency in this version: Typer. Rich and Pydantic are named in the architecture for later milestone 1 work. They are not dependencies of this version because nothing imports them yet.
-
-## Install
+## Tests and license
 
 ```bash
-python -m pip install -e ".[dev]"
+python -m pytest -q
 ```
 
-## Usage
-
-```bash
-sentinel version
-```
-
-The command prints the package version, such as `0.0.1`, and exits 0. `python -m sentinel version` does the same.
-
-There is no `scan`, `detect`, or `report` command in this build.
-
-## Tests
-
-```bash
-python -m pytest
-```
-
-GitHub Actions runs that command on `ubuntu-latest` for CPython 3.12 and 3.13. The workflow does not start a Docker service.
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+The project is MIT licensed; see [LICENSE](LICENSE).
