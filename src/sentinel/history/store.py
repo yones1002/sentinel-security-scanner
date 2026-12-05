@@ -31,7 +31,7 @@ from sentinel.models import (
 )
 from sentinel.redact import redact_snippet
 
-CURRENT_VERSION = 1
+CURRENT_VERSION = 2
 REPORT_SCHEMA_VERSION = "1.0"
 # Same sentence as the engine. This module does not import the engine.
 _BANDIT_DISABLED_REASON = "bandit disabled because semgrep ran"
@@ -51,6 +51,7 @@ CREATE TABLE scans (
   finished_at TEXT,
   duration_ms INTEGER,
   sentinel_version TEXT NOT NULL,
+  fingerprint_version TEXT NOT NULL DEFAULT 'v1',
   tool_versions_json TEXT NOT NULL,
   components_json TEXT NOT NULL,
   scanners_executed_json TEXT NOT NULL,
@@ -81,6 +82,7 @@ _SCAN_COLUMNS = (
     "finished_at",
     "duration_ms",
     "sentinel_version",
+    "fingerprint_version",
     "tool_versions_json",
     "components_json",
     "scanners_executed_json",
@@ -198,7 +200,7 @@ class HistoryStore:
                     raise UsageError(f"unknown scan_id: {scan_id}")
                 findings = conn.execute(
                     """
-                    SELECT finding_json FROM findings
+                    SELECT fingerprint, severity, kind, finding_json FROM findings
                     WHERE scan_id = ?
                     ORDER BY rowid
                     """,
@@ -477,10 +479,10 @@ def _insert_scan(conn: sqlite3.Connection, report: ScanReport, config: ScanConfi
         """
         INSERT INTO scans (
             scan_id, schema_version, target, mode, started_at, finished_at,
-            duration_ms, sentinel_version, tool_versions_json, components_json,
+            duration_ms, sentinel_version, fingerprint_version, tool_versions_json, components_json,
             scanners_executed_json, scanners_skipped_json, limitations_json,
             config_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             report.scan_id,
@@ -491,6 +493,7 @@ def _insert_scan(conn: sqlite3.Connection, report: ScanReport, config: ScanConfi
             report.finished_at.isoformat(),
             report.duration_ms,
             report.sentinel_version,
+            report.fingerprint_version,
             _dump(_tool_versions(report)),
             _dump_models(report.components),
             _dump_models(report.scanners.executed),
@@ -534,7 +537,8 @@ def _dump_models(items: list[BaseModel]) -> str:
 
 
 def _report_from_row(row: sqlite3.Row, finding_rows: list[sqlite3.Row]) -> ScanReport:
-    findings = _findings(finding_rows)
+    version = row["fingerprint_version"]
+    findings = _findings(finding_rows, version)
     try:
         components = _models(str(row["components_json"]), ReportComponent)
         executed = _models(str(row["scanners_executed_json"]), ExecutedScanner)
@@ -560,6 +564,7 @@ def _report_from_row(row: sqlite3.Row, finding_rows: list[sqlite3.Row]) -> ScanR
             finished_at=finished,
             duration_ms=duration,
             components=components,
+            fingerprint_version=version,
             scanners=ScannerSection(executed=executed, skipped=skipped),
             dynamic_requests=DynamicRequests(),
             totals=_totals(findings),
@@ -572,12 +577,19 @@ def _report_from_row(row: sqlite3.Row, finding_rows: list[sqlite3.Row]) -> ScanR
         raise ScanFailure("stored scan failed validation") from exc
 
 
-def _findings(rows: list[sqlite3.Row]) -> list[Finding]:
+def _findings(rows: list[sqlite3.Row], version: str) -> list[Finding]:
     findings: list[Finding] = []
     for row in rows:
         try:
-            findings.append(Finding.model_validate_json(str(row["finding_json"])))
-        except ValidationError as exc:
+            payload = json.loads(str(row["finding_json"]))
+            payload["fingerprint_version"] = version
+            finding = Finding.model_validate(payload)
+            if (finding.fingerprint, finding.severity.value, finding.kind.value) != (
+                row["fingerprint"], row["severity"], row["kind"]
+            ):
+                raise ScanFailure("stored finding failed validation")
+            findings.append(finding)
+        except (ValidationError, ValueError, TypeError) as exc:
             raise ScanFailure("stored finding failed validation") from exc
     return findings
 

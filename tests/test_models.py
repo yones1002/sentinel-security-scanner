@@ -113,8 +113,11 @@ def test_fingerprint_version_and_cve_contract() -> None:
     assert created.cve is None
     copied = finding(cve="GHSA-0000-0000-0000")
     assert copied.cve == "GHSA-0000-0000-0000"
-    with pytest.raises(ValidationError):
-        finding(fingerprint_version="v2")
+    for version in ("v1", "v2", "v3"):
+        assert finding(fingerprint_version=version).fingerprint_version == version
+    for invalid in ("", "v0", "V2", "v02", "2", "v2x"):
+        with pytest.raises(ValidationError):
+            finding(fingerprint_version=invalid)
     with pytest.raises(ValidationError):
         finding(cwe="not-a-cwe")
 
