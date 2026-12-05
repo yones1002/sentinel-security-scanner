@@ -1,7 +1,9 @@
-"""Milestone-1 remediation text.
+"""Static remediation catalog.
 
-Surface rule ids have catalog rows. Every other rule id uses
-``fallback_remediation``. Catalog sketches are a later pull request.
+Eight ``sentinel.surface.*`` rule ids have fixed rows. ``recommendation_for``
+ignores ``framework`` and returns ``None`` for every other rule id. Callers
+then use ``fallback_remediation``. Catalog rows leave ``secure_sketch`` and
+``sketch_language`` unset.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ PATTERN_DISCLAIMER = (
     "A match can be in a test double, a migration, or dead code."
 )
 
+# (what_is_wrong, why_dangerous, recommended_fix). Framework does not select a row.
 _SURFACE_ROWS: dict[str, tuple[str, str, str]] = {
     "sentinel.surface.env-file": (
         "A dotenv file is inside the scanned tree.",
@@ -68,10 +71,11 @@ _SURFACE_ROWS: dict[str, tuple[str, str, str]] = {
 
 
 def recommendation_for(rule_id: str, framework: str | None) -> Recommendation | None:
-    """Catalog text for a known surface rule id, or None.
+    """Return the fixed row for a surface rule id, or None.
 
-    ``framework`` is ignored. Milestone 1 has no framework-specific rows.
-    The scanner replaces ``where`` and ``how_to_verify`` with the finding path.
+    ``framework`` is accepted and ignored, so a row does not vary by stack.
+    Unknown rule ids have no row. The scanner replaces ``where`` and
+    ``how_to_verify`` with the finding path.
     """
 
     del framework
@@ -99,7 +103,13 @@ def fallback_remediation(
     line: int | None,
     rule_id: str,
 ) -> Recommendation:
-    """Build the milestone-1 template. The message is not split."""
+    """Build the template used when ``recommendation_for`` returns None.
+
+    The message passes through ``redact_snippet``, which caps it at 200
+    characters. ``what_is_wrong`` and ``recommended_fix`` are that same string.
+    An empty result raises ``ValueError``. ``where`` is ``path`` when ``line``
+    is ``None``, and ``f"{path}:{line}"`` otherwise.
+    """
     text = redact_snippet(message)
     if text is None or text == "":
         raise ValueError("remediation message is empty")
