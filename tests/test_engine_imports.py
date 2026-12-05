@@ -81,6 +81,8 @@ def test_protocols_and_registry_stay_leaves() -> None:
         "sentinel.scanners.semgrep.SemgrepScanner",
         "sentinel.scanners.osv",
         "sentinel.scanners.osv.OsvScanner",
+        "sentinel.scanners.trivy",
+        "sentinel.scanners.trivy.TrivyScanner",
     }
     leaked_registry = [
         name
