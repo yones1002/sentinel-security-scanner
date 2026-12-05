@@ -279,10 +279,10 @@ def test_store_module_does_not_import_the_engine() -> None:
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module)
     assert "sentinel.engine" not in imported
-    assert not (_ROOT / "src" / "sentinel" / "history" / "compare.py").exists()
+    assert (_ROOT / "src" / "sentinel" / "history" / "compare.py").exists()
 
 
-def test_schema_version_1_has_the_documented_columns(tmp_path: Path) -> None:
+def test_schema_version_2_has_the_documented_columns(tmp_path: Path) -> None:
     store = _open(tmp_path)
     conn = store.connect()
     try:
@@ -296,6 +296,7 @@ def test_schema_version_1_has_the_documented_columns(tmp_path: Path) -> None:
             "finished_at",
             "duration_ms",
             "sentinel_version",
+            "fingerprint_version",
             "tool_versions_json",
             "components_json",
             "scanners_executed_json",
@@ -529,7 +530,7 @@ def test_newer_migration_is_refused_and_a_leftover_next_file_is_not_applied(
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
         )
         conn.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?)",
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?)",
             ("2026-01-01T00:00:00+00:00",),
         )
         conn.commit()
@@ -539,7 +540,7 @@ def test_newer_migration_is_refused_and_a_leftover_next_file_is_not_applied(
     mode = path.stat().st_mode
     leftover = path.with_name(path.name + ".next")
     leftover.write_bytes(b"do not apply this database")
-    with pytest.raises(ScanFailure, match="migration version 2 is newer than this build"):
+    with pytest.raises(ScanFailure, match="migration version 3 is newer than this build"):
         open_history(path)
     assert path.read_bytes() == original
     assert path.stat().st_mode == mode
@@ -570,7 +571,7 @@ def test_version_0_migrates_by_copy_and_replace(
     conn = store.connect()
     try:
         versions = [row[0] for row in conn.execute("SELECT version FROM schema_migrations")]
-        assert versions == [1]
+        assert versions == [2]
         assert _columns(conn, "findings")[-1] == "finding_json"
     finally:
         conn.close()
@@ -600,7 +601,7 @@ def test_failed_replace_keeps_the_original_and_the_next_open_retries(
     assert store.load(report.scan_id).findings[0].title == "Still on version 0"
     conn = store.connect()
     try:
-        assert [row[0] for row in conn.execute("SELECT version FROM schema_migrations")] == [1]
+        assert [row[0] for row in conn.execute("SELECT version FROM schema_migrations")] == [2]
     finally:
         conn.close()
 
@@ -715,8 +716,8 @@ def test_cli_history_round_trip_and_refuses_compare_html_and_maintenance(
     assert written.stdout == ""
     assert scan_id in output.read_text(encoding="utf-8")
     compared = runner.invoke(app, ["report", "--scan-id", scan_id, "--compare", scan_id])
-    assert compared.exit_code == 1
-    assert "compare is not in this build (milestone 3)" in compared.stderr
+    assert compared.exit_code == 0
+    assert "## Comparison" in compared.stdout
     html = runner.invoke(app, ["report", "--scan-id", scan_id, "--format", "html"])
     assert html.exit_code == 1
     assert "html format is not in this build (milestone 3)" in html.stderr
@@ -787,7 +788,7 @@ def test_a_newer_database_exits_2_before_the_scan(
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
         )
         conn.execute(
-            "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?)",
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?)",
             ("2026-01-01T00:00:00+00:00",),
         )
         conn.commit()
@@ -796,5 +797,175 @@ def test_a_newer_database_exits_2_before_the_scan(
     newer = runner.invoke(app, ["scan", "--history", str(target)])
     assert newer.exit_code == 2
     assert newer.stdout == ""
-    assert "migration version 2 is newer than this build" in newer.stderr
+    assert "migration version 3 is newer than this build" in newer.stderr
     assert "wp-config" not in newer.stdout
+
+
+def test_version_1_migrates_with_backfill_and_preserves_finding_json(tmp_path: Path) -> None:
+    path = tmp_path / "sentinel" / "history.db"
+    reports = [_report(_finding(fingerprint=pair * 32)) for pair in ("ab", "cd")]
+    _version0(path, reports[0])
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("UPDATE schema_migrations SET version = 1")
+        # A second scan proves that migration copies all historical rows.
+        conn.execute(
+            "INSERT INTO scans SELECT ?, schema_version, target, mode, started_at, "
+            "finished_at, duration_ms, sentinel_version, tool_versions_json, "
+            "components_json, scanners_executed_json, scanners_skipped_json, "
+            "limitations_json, config_json FROM scans WHERE scan_id = ?",
+            (reports[1].scan_id, reports[0].scan_id),
+        )
+        conn.execute(
+            "INSERT INTO findings VALUES (?, ?, ?, ?, ?)",
+            (
+                reports[1].scan_id, reports[1].findings[0].fingerprint,
+                reports[1].findings[0].severity.value, reports[1].findings[0].kind.value,
+                reports[1].findings[0].model_dump_json(),
+            ),
+        )
+        before = conn.execute("SELECT finding_json FROM findings ORDER BY scan_id").fetchall()
+        conn.commit()
+    finally:
+        conn.close()
+    store = open_history(path)
+    assert not store.next_path.exists()
+    conn = store.connect()
+    try:
+        assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 2
+        assert [row[0] for row in conn.execute("SELECT fingerprint_version FROM scans")] == [
+            "v1", "v1"
+        ]
+        assert [tuple(row) for row in conn.execute(
+            "SELECT finding_json FROM findings ORDER BY scan_id"
+        )] == before
+    finally:
+        conn.close()
+    assert [store.load(row.scan_id).findings[0].fingerprint for row in reports] == [
+        row.findings[0].fingerprint for row in reports
+    ]
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_scan_version_is_stored_and_overrides_finding_json(tmp_path: Path) -> None:
+    store = _open(tmp_path)
+    finding = _finding()
+    report = _report(finding).model_copy(update={"fingerprint_version": "v2"})
+    store.save(report, _config())
+    loaded = store.load(report.scan_id)
+    assert loaded.fingerprint_version == "v2"
+    assert loaded.findings[0].fingerprint_version == "v2"
+    conn = store.connect()
+    try:
+        raw = conn.execute("SELECT finding_json FROM findings").fetchone()[0]
+        assert json.loads(raw)["fingerprint_version"] == "v1"
+        conn.execute("UPDATE scans SET fingerprint_version = 'bad'")
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(ScanFailure, match="stored finding failed validation"):
+        store.load(report.scan_id)
+
+
+def test_cli_compare_json_markdown_and_missing_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    xdg = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg))
+    target = tmp_path / "tree"
+    target.mkdir()
+    (target / "wp-config.php").write_text("<?php\n", encoding="utf-8")
+    first = runner.invoke(app, ["scan", "--history", "--format", "json", str(target)])
+    assert first.exit_code == 0
+    baseline_id = ScanReport.model_validate_json(first.stdout).scan_id
+    output = tmp_path / "comparison.json"
+    scanned = runner.invoke(
+        app, ["scan", "--compare", baseline_id, "--format", "json", "--output", str(output), str(target)]
+    )
+    assert scanned.exit_code == 0
+    assert scanned.stdout == ""
+    current = ScanReport.model_validate_json(output.read_text(encoding="utf-8"))
+    assert current.comparison is not None
+    assert current.comparison.baseline_scan_id == baseline_id
+    assert any("10-line buckets" in note for note in current.limitations)
+    shown = runner.invoke(
+        app, ["report", "--scan-id", baseline_id, "--compare", baseline_id]
+    )
+    assert shown.exit_code == 0
+    assert "## Comparison" in shown.stdout
+    assert "10-line buckets" in shown.stdout
+    missing = runner.invoke(app, ["scan", "--compare", "absent", str(target)])
+    assert missing.exit_code == 1
+    assert "unknown scan_id: absent" in missing.stderr
+
+
+def test_missing_compare_id_does_not_create_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    target = tmp_path / "tree"
+    target.mkdir()
+    result = runner.invoke(app, ["scan", "--compare", "missing", str(target)])
+    assert result.exit_code == 1
+    assert not (tmp_path / "xdg" / "sentinel" / "history.db").exists()
+
+
+def test_cli_compare_formats_threshold_and_history_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    target = tmp_path / "tree"
+    target.mkdir()
+    (target / "wp-config.php").write_text("<?php\n", encoding="utf-8")
+    first = runner.invoke(app, ["scan", "--history", "--format", "json", str(target)])
+    assert first.exit_code == 0
+    baseline_id = ScanReport.model_validate_json(first.stdout).scan_id
+    scan_markdown = runner.invoke(app, ["scan", "--compare", baseline_id, str(target)])
+    assert scan_markdown.exit_code == 0
+    assert "## Comparison" in scan_markdown.stdout
+    assert "10-line buckets" in scan_markdown.stdout
+    threshold = runner.invoke(
+        app, ["scan", "--compare", baseline_id, "--fail-on", "low", str(target)]
+    )
+    assert threshold.exit_code == 3
+    output = tmp_path / "reported.json"
+    reported = runner.invoke(
+        app,
+        ["report", "--scan-id", baseline_id, "--compare", baseline_id,
+         "--format", "json", "--output", str(output)],
+    )
+    assert reported.exit_code == 0
+    assert reported.stdout == ""
+    assert json.loads(output.read_text(encoding="utf-8"))["comparison"]["persisting"]
+    missing = runner.invoke(
+        app, ["report", "--scan-id", baseline_id, "--compare", "absent"]
+    )
+    assert missing.exit_code == 1
+    path = tmp_path / "xdg" / "sentinel" / "history.db"
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("UPDATE findings SET severity = 'bogus'")
+        conn.commit()
+    finally:
+        conn.close()
+    corrupt = runner.invoke(
+        app, ["report", "--scan-id", baseline_id, "--compare", baseline_id]
+    )
+    assert corrupt.exit_code == 2
+    assert "stored finding failed validation" in corrupt.stderr
+
+
+def test_cli_compare_read_failure_exits_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "tree"
+    target.mkdir()
+
+    def unreadable(self: HistoryStore, scan_id: str) -> ScanReport:
+        del self, scan_id
+        raise ScanFailure("history database cannot be read")
+
+    monkeypatch.setattr(HistoryStore, "load", unreadable)
+    result = runner.invoke(app, ["scan", "--compare", "baseline", str(target)])
+    assert result.exit_code == 2
+    assert "history database cannot be read" in result.stderr

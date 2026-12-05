@@ -36,6 +36,7 @@ _SEMVER = (
 _UUID4 = r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 _SHA256 = r"^[0-9a-f]{64}$"
 _CWE = r"^CWE-[0-9]+$"
+_FINGERPRINT_VERSION = r"^v[1-9][0-9]*$"
 
 
 class Severity(StrEnum):
@@ -199,7 +200,7 @@ class Finding(BaseModel):
     references: list[str] = Field(max_length=20)
     scanner: str = Field(min_length=1, max_length=64)
     scanner_version: str = Field(min_length=1, max_length=32, pattern=_SEMVER)
-    fingerprint_version: Literal["v1"] = "v1"
+    fingerprint_version: str = Field(default="v1", pattern=_FINGERPRINT_VERSION)
     false_positive_notes: str
     component_id: str = Field(min_length=1)
 
@@ -336,7 +337,7 @@ class ScanReport(BaseModel):
     finished_at: datetime
     duration_ms: int = Field(ge=0)
     components: list[ReportComponent]
-    fingerprint_version: Literal["v1"] = "v1"
+    fingerprint_version: str = Field(default="v1", pattern=_FINGERPRINT_VERSION)
     scanners: ScannerSection
     dynamic_requests: DynamicRequests
     totals: Totals

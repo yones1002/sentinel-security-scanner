@@ -2219,9 +2219,10 @@ Ordered, independently reviewable pull requests. Each PR is tagged with its mile
 ### PR 19 — Scan comparison
 
 - **Milestone:** 3
-- **Files:** `src/sentinel/history/compare.py`, JSON and Markdown comparison sections, `tests/test_compare.py`.
+- **Files:** `src/sentinel/history/compare.py`, `src/sentinel/history/store.py`, `src/sentinel/models.py`, `src/sentinel/cli.py`, JSON and Markdown comparison sections, `tests/test_compare.py`, `tests/test_history.py`, `tests/test_exit_codes.py`, `tests/test_models.py`, `tests/test_reports.py`, and this PR 19 section of `docs/sentinel-architecture.md`.
 - **Depends on:** PR 12, PR 17.
-- **Description:** Does not depend on the HTML renderer. New, resolved, persisting, changed, and `resolved_findings`. If `fingerprint_version` differs, those sets stay empty and the report says `fingerprint versions differ: <baseline> vs <current>`. Report text states the 10-line bucket limitation. Equal fingerprints mean canonical identity, not equal evidence text. `--compare` on `scan` and on `report`.
+- **Description:** Does not depend on the HTML renderer. New, resolved, persisting, changed, and complete baseline `resolved_findings` are ordered by fingerprint; changed findings also persist. Equal fingerprints mean canonical identity, not equal evidence text. `--compare` on both `scan` and `report` loads its baseline from history; an unknown scan id exits 1, and corrupt history or a read failure exits 2. Comparison limitations live in report data, including the 10-line bucket limitation. If `fingerprint_version` differs, every comparison collection stays empty and the report says `fingerprint versions differ: <baseline> vs <current>`.
+- **Migration:** SQL migration 2 adds `scans.fingerprint_version TEXT NOT NULL DEFAULT 'v1'`. The existing copy-and-replace migration backfills legacy v0 and v1 scans with `v1` without changing historical `finding_json`. New scans store their actual scan-level fingerprint version. `ScanReport` and `Finding` accept validated future versions such as `v2`; the scan-level version is authoritative when stored findings are loaded. The report document schema remains `1.0`.
 
 ### PR 20 — Docs and example report
 

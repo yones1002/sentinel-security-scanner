@@ -25,6 +25,7 @@ from sentinel.config import load_scan_config
 from sentinel.detect import apply_external_components, detect
 from sentinel.engine import run_scan
 from sentinel.errors import AuthorizationError, ExitCode, ScanFailure, UsageError
+from sentinel.history.compare import compare_reports, comparison_limitations
 from sentinel.history.store import open_history
 from sentinel.models import Finding, ScanReport
 from sentinel.protocols import ScanContext, ScanMode
@@ -73,7 +74,6 @@ _AUTH_REQUIRED = (
 )
 _HISTORY_MAINTENANCE = "history maintenance is not in this build (milestone 6)"
 _HTML_UNAVAILABLE = "html format is not in this build (milestone 3)"
-_COMPARE_UNAVAILABLE = "compare is not in this build (milestone 3)"
 _URL_USERINFO = "URL must not contain a backslash or userinfo"
 _URL_SCHEME = "URL scheme must be http or https"
 _URL_HOSTNAME = "URL hostname is missing or has a trailing dot"
@@ -134,6 +134,7 @@ def scan_command(
     strict_tools: Annotated[bool, typer.Option("--strict-tools")] = False,
     config: Annotated[Path | None, typer.Option("--config")] = None,
     history: Annotated[bool, typer.Option("--history")] = False,
+    compare: Annotated[str | None, typer.Option("--compare")] = None,
     authorized: Annotated[bool, typer.Option("--authorized")] = False,
     allow_host: Annotated[list[str] | None, typer.Option("--allow-host")] = None,
 ) -> None:
@@ -151,6 +152,7 @@ def scan_command(
             strict_tools=strict_tools,
             config=config,
             history=history,
+            compare=compare,
             authorized=authorized,
             allow_host=allow_host,
         )
@@ -281,6 +283,7 @@ def _scan(
     strict_tools: bool,
     config: Path | None,
     history: bool,
+    compare: str | None,
     authorized: bool,
     allow_host: list[str] | None,
 ) -> int:
@@ -338,6 +341,9 @@ def _scan(
             store=history_store,
             extra_limitations=loaded.limitations,
         )
+        if compare is not None:
+            baseline = open_history(create=False).load(compare)
+            report = _with_comparison(baseline, report)
         rendered = _render(report, report_format)
         if output is None:
             typer.echo(rendered, nl=False)
@@ -359,15 +365,16 @@ def _show_report(
     output: Path | None,
     compare: str | None,
 ) -> int:
-    if compare is not None:
-        raise UsageError(_COMPARE_UNAVAILABLE)
     if scan_id is None:
         raise UsageError("--scan-id is required")
     if report_format not in _FORMATS:
         raise UsageError(f"unknown format: {report_format}")
     if report_format == "html":
         raise UsageError(_HTML_UNAVAILABLE)
-    report = open_history(create=False).load(scan_id)
+    history_store = open_history(create=False)
+    report = history_store.load(scan_id)
+    if compare is not None:
+        report = _with_comparison(history_store.load(compare), report)
     rendered = _render(report, report_format)
     if output is None:
         typer.echo(rendered, nl=False)
@@ -396,6 +403,19 @@ def _render(report: ScanReport, report_format: str) -> str:
         if renderer.format_id == report_format:
             return renderer.render(report)
     raise UsageError(f"unknown format: {report_format}")
+
+
+def _with_comparison(baseline: ScanReport, current: ScanReport) -> ScanReport:
+    return current.model_copy(
+        update={
+            "comparison": compare_reports(baseline, current),
+            "limitations": [
+                *current.limitations,
+                *(note for note in comparison_limitations(baseline, current)
+                  if note not in current.limitations),
+            ],
+        }
+    )
 
 
 def _meets_threshold(findings: list[Finding], fail_on: str) -> bool:
