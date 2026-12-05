@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from sentinel.config import load_scan_config
+from sentinel.engine import run_scan
 from sentinel.errors import UsageError
 from sentinel.models import (
     Comparison,
@@ -31,8 +33,10 @@ from sentinel.models import (
     Severity,
     SkippedScanner,
 )
-from sentinel.protocols import ReportRenderer
+from sentinel.protocols import ReportRenderer, ScanContext, ScanMode
 from sentinel.reports.html_report import HtmlReportRenderer
+from sentinel.sandbox.unavailable import UnavailableDynamicRuntime
+from sentinel.scanners.surface import SurfaceScanner
 
 _ROOT = Path(__file__).resolve().parents[1]
 _TITLE = "<script>alert(1)</script>"
@@ -43,6 +47,10 @@ _LIMITATION = "<script>limitation</script>"
 _REMEDIATION = "<script>remediation</script>"
 _WITHHELD_PATH = "/not-a-finding"
 _HOST_MARKER = "HOST-MARKER-SHOULD-NOT-APPEAR"
+_EXAMPLE_FIXTURE = _ROOT / "tests" / "fixtures" / "monorepo_tiny"
+_EXAMPLE_PATH = _ROOT / "docs" / "examples" / "monorepo-report.html"
+_EXAMPLE_TIME = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
+_EXAMPLE_SCAN_ID = "00000000-0000-4000-8000-000000000001"
 
 
 def _recommendation() -> Recommendation:
@@ -142,6 +150,65 @@ def _comparison(scan_id: str, fingerprint: str = "cd" * 32) -> Comparison:
 
 def _render(report: ScanReport | object, compare: object = None) -> str:
     return HtmlReportRenderer().render(report, compare)  # type: ignore[arg-type]
+
+
+def _example_html(work_dir: Path) -> str:
+    """Render a real fixture scan with only non-diagnostic metadata stabilized."""
+    loaded = load_scan_config(None, target=_EXAMPLE_FIXTURE, attested=True)
+    context = ScanContext(
+        scan_id=_EXAMPLE_SCAN_ID,
+        mode=ScanMode.STATIC,
+        target=_EXAMPLE_FIXTURE,
+        url=None,
+        url_host=None,
+        pinned_address=None,
+        started_at=_EXAMPLE_TIME,
+        components=(),
+        config=loaded.config,
+        authorization=loaded.authorization,
+        work_dir=work_dir,
+    )
+    scanned = run_scan(
+        context,
+        (SurfaceScanner(),),
+        dynamic=UnavailableDynamicRuntime(),
+        store=None,
+    )
+    assert [finding.location.path for finding in scanned.findings] == ["apps/api/.env"]
+    assert scanned.findings[0].evidence.rule_id == "sentinel.surface.env-file"
+    assert scanned.findings[0].evidence.snippet is None
+    stable_findings = [
+        finding.model_copy(update={"id": str(uuid.UUID(int=index + 1, version=4))})
+        for index, finding in enumerate(scanned.findings)
+    ]
+    stable_scanners = scanned.scanners.model_copy(
+        update={
+            "executed": [
+                item.model_copy(update={"duration_ms": 0})
+                for item in scanned.scanners.executed
+            ]
+        }
+    )
+    stable = scanned.model_copy(
+        update={
+            "target": "tests/fixtures/monorepo_tiny",
+            "finished_at": _EXAMPLE_TIME,
+            "duration_ms": 0,
+            "scanners": stable_scanners,
+            "findings": stable_findings,
+        }
+    )
+    rendered = HtmlReportRenderer().render(stable)
+    return "\n".join(line.rstrip() for line in rendered.splitlines()) + "\n"
+
+
+def test_checked_in_example_matches_real_monorepo_scan(tmp_path: Path) -> None:
+    rendered = _example_html(tmp_path)
+    assert _example_html(tmp_path) == rendered
+    assert rendered == _EXAMPLE_PATH.read_text(encoding="utf-8")
+    assert "apps/api/.env" in rendered
+    assert "CANARY_SHOULD_NOT_APPEAR_IN_REPORT" not in rendered
+    assert str(_ROOT) not in rendered
 
 
 def _section(document: str, section_id: str, following: str | None) -> str:
