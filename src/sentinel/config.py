@@ -47,7 +47,10 @@ class ComponentOverride:
 
 @dataclass(frozen=True)
 class IgnoreRule:
-    """Stored for a later milestone. PR 4 does not apply it to findings."""
+    """One operator exclusion, matched by exact fingerprint.
+
+    Repeated fingerprints stay in this tuple. The engine uses the first row.
+    """
 
     fingerprint: str
     reason: str
