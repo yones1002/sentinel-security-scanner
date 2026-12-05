@@ -924,7 +924,13 @@ def test_registration_ceiling_and_empty_builtins() -> None:
         )
     assert [item.format_id for item in renderers()] == ["json", "markdown"]
     registered = builtin_scanners()
-    assert [item.name for item in registered] == ["surface", "semgrep", "osv", "trivy"]
+    assert [item.name for item in registered] == [
+        "surface",
+        "semgrep",
+        "osv",
+        "trivy",
+        "bandit",
+    ]
     assert registered[0].scope == ScannerScope.ROOT
     assert registered[0].modes == frozenset({"static"})
     assert registered[0].timeout_s == 60
@@ -941,6 +947,11 @@ def test_registration_ceiling_and_empty_builtins() -> None:
     assert registered[3].modes == frozenset({"static"})
     assert registered[3].timeout_s == 300
     assert registered[3].rule_pack_version is None
+    assert registered[4].name == "bandit"
+    assert registered[4].scope == ScannerScope.COMPONENT
+    assert registered[4].modes == frozenset({"static"})
+    assert registered[4].timeout_s == 300
+    assert registered[4].rule_pack_version is None
     names = [item.name for item in registered]
     assert len(names) == len(set(names))
 

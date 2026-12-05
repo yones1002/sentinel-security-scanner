@@ -1,0 +1,2 @@
+[bandit]
+# presence fixture; tests that need an output path write their own file
