@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sentinel scan</title>
+  <style>
+    body { font-family: sans-serif; margin: 1.5rem; }
+    table { border-collapse: collapse; margin: 0.5rem 0 1rem; }
+    th, td { border: 1px solid #ccc; padding: 0.25rem 0.5rem; text-align: left; vertical-align: top; }
+    h1, h2, h3 { margin-bottom: 0.4rem; }
+  </style>
+</head>
+<body>
+  <h1>Sentinel scan</h1>
+  <p>Scan: {{ report.scan_id }}</p>
+
+  <h2>Summary</h2>
+  <table>
+    <tbody>
+      <tr><th>Target</th><td>{{ report.target }}</td></tr>
+      <tr><th>URL</th><td>{% if report.url is none %}None.{% else %}{{ report.url }}{% endif %}</td></tr>
+      <tr><th>Mode</th><td>{{ report.mode }}</td></tr>
+      <tr><th>Started</th><td>{{ report.started_at.isoformat() }}</td></tr>
+      <tr><th>Finished</th><td>{{ report.finished_at.isoformat() }}</td></tr>
+      <tr><th>Duration</th><td>{{ report.duration_ms }} ms</td></tr>
+      <tr><th>Strict failure</th><td>{% if report.strict_failure %}true{% else %}false{% endif %}</td></tr>
+      <tr><th>Sentinel</th><td>{{ report.sentinel_version }}</td></tr>
+      <tr><th>Fingerprint version</th><td>{{ report.fingerprint_version }}</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Totals</h2>
+  <table>
+    <thead>
+      <tr><th>Severity</th><th>Count</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>critical</td><td>{{ report.totals.critical }}</td></tr>
+      <tr><td>high</td><td>{{ report.totals.high }}</td></tr>
+      <tr><td>medium</td><td>{{ report.totals.medium }}</td></tr>
+      <tr><td>low</td><td>{{ report.totals.low }}</td></tr>
+      <tr><td>informational</td><td>{{ report.totals.informational }}</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Components</h2>
+  {% if report.components %}
+    {% for component in report.components %}
+      <h3>Component {{ loop.index }}</h3>
+      <table>
+        <tbody>
+          <tr><th>Component id</th><td>{{ component.component_id }}</td></tr>
+          <tr><th>Kind</th><td>{{ component.kind.value }}</td></tr>
+          <tr><th>Languages</th><td>{% for item in component.languages %}{{ item.value }}{% if not loop.last %}, {% endif %}{% else %}None.{% endfor %}</td></tr>
+          <tr><th>Frameworks</th><td>{% for item in component.frameworks %}{{ item.value }}{% if not loop.last %}, {% endif %}{% else %}None.{% endfor %}</td></tr>
+          <tr><th>Evidence</th><td>{% for item in component.evidence %}{{ item }}{% if not loop.last %}, {% endif %}{% else %}None.{% endfor %}</td></tr>
+        </tbody>
+      </table>
+    {% endfor %}
+  {% else %}
+    <p>None.</p>
+  {% endif %}
+
+  <h2>Executed scanners</h2>
+  {% if report.scanners.executed %}
+    {% for item in report.scanners.executed %}
+      <h3>Executed {{ loop.index }}</h3>
+      <table>
+        <tbody>
+          <tr><th>Name</th><td>{{ item.name }}</td></tr>
+          <tr><th>Version</th><td>{{ item.version }}</td></tr>
+          <tr><th>Rule pack</th><td>{% if item.rule_pack_version is none %}None.{% else %}{{ item.rule_pack_version }}{% endif %}</td></tr>
+          <tr><th>Tool version</th><td>{% if item.tool_version is none %}None.{% else %}{{ item.tool_version }}{% endif %}</td></tr>
+          <tr><th>Duration</th><td>{{ item.duration_ms }} ms</td></tr>
+          <tr><th>Status</th><td>{{ item.status }}</td></tr>
+          <tr><th>Finding count</th><td>{{ item.finding_count }}</td></tr>
+          <tr><th>Reason</th><td>{% if item.reason is none %}None.{% else %}{{ item.reason }}{% endif %}</td></tr>
+        </tbody>
+      </table>
+    {% endfor %}
+  {% else %}
+    <p>None.</p>
+  {% endif %}
+
+  <h2>Skipped scanners</h2>
+  {% if report.scanners.skipped %}
+    {% for item in report.scanners.skipped %}
+      <h3>Skipped {{ loop.index }}</h3>
+      <table>
+        <tbody>
+          <tr><th>Name</th><td>{{ item.name }}</td></tr>
+          <tr><th>Reason</th><td>{{ item.reason }}</td></tr>
+          <tr><th>Failed</th><td>{% if item.failed %}true{% else %}false{% endif %}</td></tr>
+        </tbody>
+      </table>
+    {% endfor %}
+  {% else %}
+    <p>None.</p>
+  {% endif %}
+
+  <h2>Limitations</h2>
+  {% if report.limitations %}
+    <ul>
+      {% for item in report.limitations %}
+        <li>{{ item }}</li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p>None.</p>
+  {% endif %}
+
+  <h2>Dynamic requests</h2>
+  <h3>Sent</h3>
+  {% if report.dynamic_requests.sent %}
+    <ul>
+      {% for item in report.dynamic_requests.sent %}
+        <li>{{ item.method }} {{ item.path }}</li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p>None.</p>
+  {% endif %}
+  <section id="withheld">
+    <h3>Withheld</h3>
+    <p>Withheld requests are not findings.</p>
+    {% if report.dynamic_requests.withheld %}
+      <ul>
+        {% for item in report.dynamic_requests.withheld %}
+          <li>{{ item.request_class }} {{ item.method }} {{ item.path }}</li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>None.</p>
+    {% endif %}
+  </section>
+
+  <section id="findings">
+    <h2>Findings</h2>
+    {% if report.findings %}
+      {% for finding in report.findings %}
+        <h3>Finding {{ loop.index }}</h3>
+        <table>
+          <tbody>
+            <tr><th>Title</th><td>{{ finding.title }}</td></tr>
+            <tr><th>Severity</th><td>{{ finding.severity.value }}</td></tr>
+            <tr><th>Confidence</th><td>{{ finding.confidence.value }}</td></tr>
+            <tr><th>Kind</th><td>{{ finding.kind.value }}</td></tr>
+            <tr><th>Component id</th><td>{{ finding.component_id }}</td></tr>
+            <tr><th>Path</th><td>{% if finding.location.path is none %}None.{% else %}{{ finding.location.path }}{% endif %}</td></tr>
+            <tr><th>Line</th><td>{% if finding.location.line is none %}None.{% else %}{{ finding.location.line }}{% endif %}</td></tr>
+            <tr><th>Endpoint</th><td>{% if finding.location.endpoint is none %}None.{% else %}{{ finding.location.endpoint }}{% endif %}</td></tr>
+            <tr><th>Explanation</th><td>{{ finding.explanation }}</td></tr>
+            <tr><th>Evidence scanner</th><td>{{ finding.evidence.scanner }}</td></tr>
+            <tr><th>Evidence version</th><td>{{ finding.evidence.scanner_version }}</td></tr>
+            <tr><th>Rule id</th><td>{{ finding.evidence.rule_id }}</td></tr>
+            <tr><th>Summary</th><td>{{ finding.evidence.summary }}</td></tr>
+            <tr><th>Snippet</th><td>{% if finding.evidence.snippet is none %}None.{% else %}{{ finding.evidence.snippet }}{% endif %}</td></tr>
+            <tr><th>What is wrong</th><td>{{ finding.remediation.what_is_wrong }}</td></tr>
+            <tr><th>Why dangerous</th><td>{{ finding.remediation.why_dangerous }}</td></tr>
+            <tr><th>Where</th><td>{{ finding.remediation.where }}</td></tr>
+            <tr><th>Recommended fix</th><td>{{ finding.remediation.recommended_fix }}</td></tr>
+            <tr><th>Secure sketch</th><td>{% if finding.remediation.secure_sketch is none %}None.{% else %}{{ finding.remediation.secure_sketch }}{% endif %}</td></tr>
+            <tr><th>Sketch language</th><td>{% if finding.remediation.sketch_language is none %}None.{% else %}{{ finding.remediation.sketch_language }}{% endif %}</td></tr>
+            <tr><th>How to verify</th><td>{{ finding.remediation.how_to_verify }}</td></tr>
+          </tbody>
+        </table>
+      {% endfor %}
+    {% else %}
+      <p>None.</p>
+    {% endif %}
+  </section>
+</body>
+</html>
