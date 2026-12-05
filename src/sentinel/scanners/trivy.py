@@ -408,13 +408,17 @@ def _references(value: object) -> list[str]:
 
 
 def _parse_document(stdout: bytes, *, exit_code: int) -> dict[str, object] | None:
-    """Accept one JSON object. A missing or null ``Results`` is empty on exit 0."""
+    """Accept one JSON object. Missing or null ``Results`` is empty on exit 0.
+
+    The lowercase key ``results`` is not Trivy's field. Its presence rejects
+    the document so those entries are not dropped.
+    """
 
     try:
         parsed = json.loads(stdout.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
-    if not isinstance(parsed, dict):
+    if not isinstance(parsed, dict) or "results" in parsed:
         return None
     if "Results" not in parsed or parsed["Results"] is None:
         if exit_code != 0:

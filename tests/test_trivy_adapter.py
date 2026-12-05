@@ -758,16 +758,28 @@ def test_non_json_is_a_failed_skip(
     ]
 
 
-def test_lowercase_results_key_is_an_empty_scan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b'{"results": []}\n',
+        json.dumps(
+            {"results": [_result("Dockerfile", [_misconfig("DS-HIDDEN")])]}
+        ).encode(),
+    ],
+)
+def test_lowercase_results_key_is_a_failed_skip(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: bytes,
 ) -> None:
-    ctx, script = _ready(tmp_path, b'{"results": []}\n')
+    ctx, script = _ready(tmp_path, payload)
     _use_fake(monkeypatch, script)
     report = _run(ctx)
     assert report.findings == []
-    assert report.scanners.skipped == []
-    assert report.scanners.executed[0].status == "executed"
-    assert report.scanners.executed[0].finding_count == 0
+    assert [(item.reason, item.failed) for item in report.scanners.skipped] == [
+        (NON_JSON_REASON, True)
+    ]
+    assert "DS-HIDDEN" not in report.model_dump_json()
 
 
 @pytest.mark.parametrize(
