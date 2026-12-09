@@ -1,4 +1,4 @@
-"""Python start plans read from source text.
+"""Evidence-backed, exec-form start plans without executing project code.
 
 The first existing candidate is ``app.py``, then ``main.py``, then
 ``app/main.py``. The file is read with ``open_inside`` and parsed with
@@ -8,12 +8,13 @@ The first existing candidate is ``app.py``, then ``main.py``, then
 from __future__ import annotations
 
 import ast
+import json
 import os
 import stat
 from pathlib import Path
 
 from sentinel.fs import open_inside
-from sentinel.models import Component
+from sentinel.models import Component, Framework, Language
 from sentinel.sandbox.spec import StartPlan
 
 _SOURCE_MAX_BYTES = 1_048_576
@@ -29,10 +30,10 @@ _PORT = "8080"
 
 
 def plan_start(component: Component) -> StartPlan | None:
-    """Return a Python start plan, or ``None`` when no file qualifies.
+    """Return a Python, Laravel, or Node plan from local evidence.
 
     A candidate that exists and does not qualify fails closed. The planner
-    does not try a later filename. Framework labels are not an input.
+    does not try a later filename. A label alone never authorizes a plan.
     """
 
     for relative, module in _CANDIDATES:
@@ -42,7 +43,64 @@ def plan_start(component: Component) -> StartPlan | None:
         if framework is None:
             return None
         return _start_plan(module, framework)
+    laravel = _laravel_plan(component.root)
+    if laravel is not None:
+        return laravel
+    return _node_plan(component)
+
+
+def _laravel_plan(root: Path) -> StartPlan | None:
+    if not (_regular_file(root / "composer.json") and _regular_file(root / "artisan")):
+        return None
+    if not _real_directory(root / "vendor"):
+        return None
+    opened = open_inside(root, "composer.json", max_bytes=_SOURCE_MAX_BYTES)
+    if opened.data is None:
+        return None
+    try:
+        document = json.loads(opened.data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    if not any(
+        isinstance(document.get(section), dict)
+        and "laravel/framework" in document[section]
+        for section in ("require", "require-dev")
+    ):
+        return None
+    return StartPlan(
+        argv=("php", "artisan", "serve", "--host=0.0.0.0", "--port=8080"),
+        image_key="php",
+        tmpfs_exec=False,
+    )
+
+
+def _node_plan(component: Component) -> StartPlan | None:
+    if any(framework != Framework.EXPRESS for framework in component.frameworks):
+        return None
+    if Language.TYPESCRIPT in component.languages and Language.JAVASCRIPT not in component.languages:
+        return None
+    for filename in ("server.js", "index.js"):
+        if _regular_file(component.root / filename):
+            return StartPlan(argv=("node", filename), image_key="node", tmpfs_exec=False)
+        if _is_present(component.root, filename):
+            return None
     return None
+
+
+def _regular_file(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _real_directory(path: Path) -> bool:
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def _is_present(root: Path, relative: str) -> bool:
