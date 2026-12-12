@@ -103,12 +103,14 @@ class ScanPluginResult:
     requests: tuple[RequestRecord, ...] = ()
 
 
-@dataclass(frozen=True)
-class SandboxHandle:
-    """A started sandbox. URL mode does not create one."""
+@runtime_checkable
+class SandboxHandle(Protocol):
+    """A live sandbox lifecycle, without an HTTP endpoint."""
 
-    base_url: str
     scan_id: str
+
+    @property
+    def timed_out(self) -> bool: ...
 
     def stop(self) -> None: ...
 

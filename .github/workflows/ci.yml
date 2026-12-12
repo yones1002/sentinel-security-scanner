@@ -25,4 +25,5 @@ jobs:
       - name: Run Ruff
         run: python -m ruff check src tests
       - name: Run pytest
-        run: python -m pytest
+        # Docker daemon integration tests are opt-in; fake runner tests stay here.
+        run: python -m pytest -m "not docker"
