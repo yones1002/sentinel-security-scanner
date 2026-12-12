@@ -74,7 +74,7 @@ def _scan(root: Path, *, limits: DetectLimits | None = None):
         authorization=Authorization(attested=True),
         work_dir=work,
     )
-    report = run_scan(ctx, builtin_scanners(), dynamic=UnavailableDynamicRuntime(), store=None)
+    report = run_scan(ctx, (SurfaceScanner(),), dynamic=UnavailableDynamicRuntime(), store=None)
     return ctx, report
 
 
