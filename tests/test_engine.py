@@ -52,6 +52,7 @@ from sentinel.protocols import (
     ScanContext,
     ScanMode,
     ScannerScope,
+    ScannerSkip,
     ScanPluginResult,
 )
 from sentinel.registry import builtin_scanners, enforce_registration, renderers
@@ -528,6 +529,69 @@ def test_scanner_error_keeps_the_next_scanner(tmp_path: Path, caplog: pytest.Log
     assert "SECRET-LINE" not in dumped
     assert "Traceback" not in dumped
     assert "Traceback" in caplog.text
+
+
+def test_scanner_diagnostics_do_not_expose_tool_secrets(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    ctx = _context(tmp_path)
+
+    def fail(_ctx: ScanContext, _target: ComponentScanTarget) -> ScanPluginResult:
+        raise ScannerError('failed: {"token":"CANARY-ERROR"}\nCANARY-RAW-TRACEBACK')
+
+    unavailable = FakeScanner(
+        name="unavailable",
+        probe=lambda _ctx: ProbeResult(False, None, 'password="CANARY-PROBE"'),
+    )
+    broken = FakeScanner(name="broken", scan=fail)
+    healthy = FakeScanner(
+        name="healthy",
+        scan=lambda _ctx, _target: ScanPluginResult(
+            findings=(),
+            limitations=('config says api_key="CANARY-LIMITATION"',),
+        ),
+    )
+    caplog.set_level("DEBUG", logger="sentinel.engine")
+    report = _run(ctx, unavailable, broken, healthy)
+    assert report.scanners.skipped[0].reason == 'password="***"'
+    assert report.scanners.skipped[1].reason == 'scanner broken failed: failed: {"token":"***"}'
+    assert 'config says api_key="***"' in report.limitations
+    assert "CANARY-" not in report.model_dump_json()
+    assert "CANARY-" not in caplog.text
+    assert "Traceback" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_status", "expected_total", "expected_strict_failure"),
+    [
+        ("adapter-failure", "failed", 0, True),
+        ("partial-failure", "failed", 1, True),
+        ("runtime-skip", "skipped", 0, False),
+        ("clean", "executed", 0, False),
+    ],
+)
+def test_adapter_report_status_distinguishes_failure_skip_and_clean_run(
+    tmp_path: Path, case: str, expected_status: str, expected_total: int,
+    expected_strict_failure: bool,
+) -> None:
+    ctx = _context(tmp_path, config=_config(strict_tools=True))
+    assert isinstance(ctx.target, Path)
+    _write(ctx.target, "ok.txt", "synthetic fixture\n")
+    findings = (_finding(path="ok.txt"),) if case == "partial-failure" else ()
+    reason = "optional check not applicable" if case == "runtime-skip" else "invalid tool result"
+    skips = () if case == "clean" else (
+        ScannerSkip(name="fake", reason=reason, failed=case != "runtime-skip"),
+    )
+    scanner = FakeScanner(scan=lambda _ctx, _target: ScanPluginResult(findings, skips=skips))
+
+    report = _run(ctx, scanner)
+
+    row, = report.scanners.executed
+    assert row.status == expected_status
+    assert row.finding_count == len(report.findings) == expected_total
+    assert row.reason == (None if case == "clean" else reason)
+    assert report.strict_failure is expected_strict_failure
+    assert len(report.scanners.skipped) == len(skips)
 
 
 def test_engine_overwrites_fingerprint_and_drops_bad_rows(

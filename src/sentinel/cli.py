@@ -27,8 +27,15 @@ from sentinel.config import load_scan_config
 from sentinel.detect import apply_external_components, detect
 from sentinel.engine import run_scan
 from sentinel.errors import AuthorizationError, ExitCode, ScanFailure, UsageError
+from sentinel.fs import UTF8_PATH_LIMITATION, UTF8_ROOT_ERROR, is_utf8_path
 from sentinel.history.compare import compare_reports, comparison_limitations
-from sentinel.history.store import default_history_path, list_history, open_history, preview_prune
+from sentinel.history.store import (
+    HISTORY_FILE_SUFFIXES,
+    default_history_path,
+    list_history,
+    open_history,
+    preview_prune,
+)
 from sentinel.models import Finding, ScanReport
 from sentinel.protocols import ReportRenderer, ScanContext, ScanMode
 from sentinel.registry import builtin_scanners, renderers
@@ -133,6 +140,12 @@ def scan_command(
     fail_on: Annotated[str, typer.Option("--fail-on")] = "none",
     strict_tools: Annotated[bool, typer.Option("--strict-tools")] = False,
     config: Annotated[Path | None, typer.Option("--config")] = None,
+    semgrep_config: Annotated[
+        Path | None, typer.Option("--semgrep-config", help="Operator-owned local rules file."),
+    ] = None,
+    osv_offline_db: Annotated[
+        Path | None, typer.Option("--osv-offline-db", help="Operator-owned OSV database cache."),
+    ] = None,
     history: Annotated[bool, typer.Option("--history")] = False,
     compare: Annotated[str | None, typer.Option("--compare")] = None,
     authorized: Annotated[bool, typer.Option("--authorized")] = False,
@@ -151,6 +164,8 @@ def scan_command(
             fail_on=fail_on,
             strict_tools=strict_tools,
             config=config,
+            semgrep_config=semgrep_config,
+            osv_offline_db=osv_offline_db,
             history=history,
             compare=compare,
             authorized=authorized,
@@ -178,9 +193,12 @@ def report_command(
 
 
 @history_app.command(name="list")
-def history_list_command() -> None:
+def history_list_command(
+    report_format: Annotated[str, typer.Option("--format", help="Output format: tsv or json.")] = "tsv",
+    limit: Annotated[int | None, typer.Option("--limit", min=1, help="Show at most N scans.")] = None,
+) -> None:
     """List stored scans, newest first."""
-    _finish(_list_history)
+    _finish(lambda: _list_history(report_format=report_format, limit=limit))
 
 
 @history_app.command(name="prune")
@@ -192,8 +210,24 @@ def history_prune_command(
     _finish(lambda: _prune_history(older_than, dry_run=dry_run))
 
 
-def _list_history() -> int:
+def _list_history(*, report_format: str, limit: int | None) -> int:
+    if report_format not in {"tsv", "json"}:
+        raise UsageError(f"unknown history format: {report_format}; use tsv or json")
     scans = list_history()
+    if limit is not None:
+        scans = scans[:limit]
+    if report_format == "json":
+        rows = [
+            {
+                "scan_id": scan.scan_id,
+                "started_at": scan.started_at.isoformat(),
+                "target": scan.target,
+                "finding_count": scan.finding_count,
+            }
+            for scan in scans
+        ]
+        typer.echo(json.dumps(rows, ensure_ascii=False))
+        return 0
     typer.echo("scan_id\tstarted_at\ttarget\tfinding_count")
     for scan in scans:
         target = json.dumps(scan.target, ensure_ascii=False)
@@ -230,6 +264,8 @@ def _refuse(message: str) -> int:
 
 
 def _detect(path: Path, config: Path | None) -> int:
+    if not is_utf8_path(str(path.resolve())):
+        raise UsageError(UTF8_ROOT_ERROR)
     loaded = load_scan_config(config, target=path, attested=False)
     found = detect(path, loaded.config.detect)
     components = apply_external_components(found.components, loaded.config.component_overrides)
@@ -247,6 +283,8 @@ def _detect(path: Path, config: Path | None) -> int:
             )
         )
     typer.echo("\n".join(lines))
+    if UTF8_PATH_LIMITATION in found.limitations:
+        typer.echo(UTF8_PATH_LIMITATION, err=True)
     if found.nested_unreadable:
         return int(ExitCode.SCAN_FAILURE)
     return int(ExitCode.SUCCESS)
@@ -288,6 +326,36 @@ def _plugins() -> int:
     return int(ExitCode.SUCCESS)
 
 
+def _local_semgrep_rules(config: Path | None, target: Path | None) -> Path | None:
+    if config is None:
+        return None
+    try:
+        rules = config.resolve()
+        regular = rules.is_file() and os.access(rules, os.R_OK)
+    except (OSError, RuntimeError) as exc:
+        raise UsageError("--semgrep-config requires a readable local rules file") from exc
+    if not regular:
+        raise UsageError("--semgrep-config requires a readable local rules file")
+    if target is not None and rules.is_relative_to(target):
+        raise UsageError("--semgrep-config must be a local rules file outside the scan target")
+    return rules
+
+
+def _local_osv_cache(cache: Path | None, target: Path | None) -> Path | None:
+    if cache is None:
+        return None
+    try:
+        location = cache.resolve()
+        readable = location.is_dir() and os.access(location, os.R_OK | os.X_OK)
+    except (OSError, RuntimeError) as exc:
+        raise UsageError("--osv-offline-db requires a readable local directory") from exc
+    if not readable:
+        raise UsageError("--osv-offline-db requires a readable local directory")
+    if target is not None and location.is_relative_to(target):
+        raise UsageError("--osv-offline-db must be outside the scan target")
+    return location
+
+
 def _scan(
     path: Path | None,
     *,
@@ -300,6 +368,8 @@ def _scan(
     fail_on: str,
     strict_tools: bool,
     config: Path | None,
+    semgrep_config: Path | None,
+    osv_offline_db: Path | None,
     history: bool,
     compare: str | None,
     authorized: bool,
@@ -320,11 +390,18 @@ def _scan(
         raise UsageError("URL mode cannot be combined with --static")
     if report_format not in _FORMATS:
         raise UsageError(f"unknown format: {report_format}")
-    if path is not None and not path.is_dir():
-        raise UsageError("path does not exist or is not a directory")
+    if path is not None:
+        if not path.is_dir():
+            raise UsageError("path does not exist or is not a directory")
+        path = path.resolve()
+        if not is_utf8_path(str(path)):
+            raise UsageError(UTF8_ROOT_ERROR)
+    rule_file = _local_semgrep_rules(semgrep_config, path)
     loaded = load_scan_config(
         config,
         target=path,
+        semgrep_config=rule_file,
+        osv_offline_db=_local_osv_cache(osv_offline_db, path),
         attested=authorized,
         fail_on=fail_on,
         strict_tools=strict_tools,
@@ -336,12 +413,15 @@ def _scan(
     renderer = _select_renderer(report_format)
     if path is None:
         raise UsageError("a path or --url is required")
+    # Resolve the baseline before starting any scanners or creating history.
+    # Keep this snapshot even if another process prunes it during the scan.
+    baseline = open_history(create=False).load(compare) if compare is not None else None
     history_store = open_history() if history else None
     with tempfile.TemporaryDirectory(prefix="sentinel-work-") as work:
         context = ScanContext(
             scan_id=str(uuid.uuid4()),
             mode=ScanMode.STATIC,
-            target=path.resolve(),
+            target=path,
             url=None,
             url_host=None,
             pinned_address=None,
@@ -358,8 +438,7 @@ def _scan(
             store=history_store,
             extra_limitations=loaded.limitations,
         )
-        if compare is not None:
-            baseline = open_history(create=False).load(compare)
+        if baseline is not None:
             report = _with_comparison(baseline, report)
         _write_report(renderer.render(report), output)
     if _nested_unreadable(report.limitations):
@@ -411,7 +490,7 @@ def _write_report(rendered: str, output: Path | None) -> None:
         # SQLite can use these sibling files during recovery or migration.
         for base in (history.parent.resolve() / history.name, history.resolve()):
             if destination.parent == base.parent and destination.name in {
-                base.name + suffix for suffix in ("", ".next", "-journal", "-wal", "-shm")
+                base.name + suffix for suffix in HISTORY_FILE_SUFFIXES
             }:
                 raise ScanFailure(f"could not write report to {output}: reserved history database")
         # A failed write leaves an existing report intact.

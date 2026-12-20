@@ -7,6 +7,7 @@ import json
 import signal
 import subprocess
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -552,6 +553,50 @@ def test_override_file_is_only_the_sentinel_comment(
     ]
 
 
+def test_offline_mode_uses_full_offline_and_only_the_explicit_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache = tmp_path / "operator-db"
+    cache.mkdir()
+    script = _install_fake(
+        tmp_path, help_text=_HELP_READY + "  --offline  disable network features\n",
+        stdout=b'{"results":[]}\n',
+    )
+    _use_fake(monkeypatch, script)
+    monkeypatch.setenv("OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY", "untrusted-environment")
+    ctx = _context(tmp_path)
+    ctx = replace(ctx, config=replace(ctx.config, osv_offline_db=cache))
+    report = _run(ctx)
+    row, = _scan_rows(script)
+    assert "--offline" in row["argv"]
+    assert "--offline-vulnerabilities" not in row["argv"]
+    assert "--download-offline-databases" not in row["argv"]
+    assert row["env"]["OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"] == str(cache)
+    assert "osv-scanner used the operator's local database; results depend on its freshness" in (
+        report.limitations
+    )
+    assert report.scanners.executed[0].status == "executed"
+
+
+def test_offline_mode_does_not_fall_back_to_online_when_flag_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache = tmp_path / "operator-db"
+    cache.mkdir()
+    script = _install_fake(
+        tmp_path, help_text=_HELP_READY + "  --offline-vulnerabilities  local lookups only\n",
+    )
+    _use_fake(monkeypatch, script)
+    ctx = _context(tmp_path)
+    ctx = replace(ctx, config=replace(ctx.config, osv_offline_db=cache))
+    report = _run(ctx)
+    assert report.scanners.executed == []
+    assert _scan_rows(script) == []
+    skip, = report.scanners.skipped
+    assert skip.failed is False
+    assert "does not support full --offline mode" in skip.reason
+
+
 def test_help_without_config_token_skips_when_toml_is_present(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -906,7 +951,7 @@ def test_database_line_redacts_a_secret(
     assert "could not load db for " in reason
 
 
-def test_adapter_source_does_not_guess_offline_or_import_history() -> None:
+def test_adapter_source_cannot_choose_partial_offline_or_download_databases() -> None:
     source = Path(__file__).resolve().parents[1] / "src" / "sentinel" / "scanners" / "osv.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
     imported: set[str] = set()
@@ -918,6 +963,7 @@ def test_adapter_source_does_not_guess_offline_or_import_history() -> None:
     assert "sentinel.history" not in imported
     assert "sentinel.history.store" not in imported
     text = source.read_text(encoding="utf-8")
-    assert "--offline" not in text
+    assert "--offline-vulnerabilities" not in text
+    assert "--download-offline-databases" not in text
     assert "vulnmatch/osvdev" not in text
     assert "vulnmatch/osvlocal" not in text

@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from sentinel.history.compare import BUCKET_LIMITATION, compare_reports, comparison_limitations
-from sentinel.models import Finding, FindingKind, ScanReport, Severity
+from sentinel.models import Finding, FindingKind, ScanReport, Severity, SkippedScanner
 from sentinel.reports.json_report import JsonReportRenderer
 from sentinel.reports.markdown_report import MarkdownReportRenderer
 from test_history import _finding, _report
@@ -96,3 +96,56 @@ def test_invalid_version_is_rejected(value: str) -> None:
         ScanReport.model_validate({**_report().model_dump(), "fingerprint_version": value})
     with pytest.raises(ValidationError):
         Finding.model_validate({**_row("ab").model_dump(), "fingerprint_version": value})
+
+
+@pytest.mark.parametrize("coverage", ["failed", "skipped", "missing", "partial", "legacy_skip"])
+def test_incomplete_scanner_coverage_cannot_prove_a_finding_is_new_or_resolved(
+    coverage: str,
+) -> None:
+    left, right, shared = _row("aa"), _row("bb"), _row("cc")
+    baseline = _report(left, shared)
+    complete = _report(right, shared)
+    execution = complete.scanners.executed[0]
+    runs = {
+        "failed": [execution.model_copy(update={"status": "failed"})],
+        "skipped": [execution.model_copy(update={"status": "skipped"})],
+        "missing": [],
+        "partial": [execution, execution.model_copy(update={"status": "failed"})],
+        "legacy_skip": [execution],
+    }[coverage]
+    skips = [SkippedScanner(name="surface", reason="did not run", failed=False)]
+    incomplete = _report(
+        right, shared, executed=runs, skipped=skips if coverage == "legacy_skip" else [],
+    )
+
+    forward = compare_reports(baseline, incomplete)
+    assert forward.resolved == forward.resolved_findings == []
+    assert forward.new == [right.fingerprint]
+    assert forward.persisting == [shared.fingerprint]
+    assert comparison_limitations(baseline, incomplete)[-1] == (
+        "comparison: 1 baseline finding(s) not classified as resolved "
+        "because the current scan lacks complete scanner coverage"
+    )
+
+    reverse = compare_reports(incomplete, baseline)
+    assert reverse.new == []
+    assert reverse.resolved == [right.fingerprint]
+    assert reverse.persisting == [shared.fingerprint]
+    assert comparison_limitations(incomplete, baseline)[-1] == (
+        "comparison: 1 current finding(s) not classified as new "
+        "because the baseline scan lacks complete scanner coverage"
+    )
+
+
+def test_unrelated_scanner_failure_does_not_hide_a_resolution() -> None:
+    row = _row("aa")
+    current = _report()
+    execution = current.scanners.executed[0]
+    failing_tool = execution.model_copy(update={"name": "bandit", "status": "failed"})
+    current = _report(
+        executed=[execution, failing_tool],
+        skipped=[SkippedScanner(name="bandit", reason="failed", failed=True)],
+    )
+    baseline = _report(row)
+    assert compare_reports(baseline, current).resolved == [row.fingerprint]
+    assert comparison_limitations(baseline, current) == [BUCKET_LIMITATION]

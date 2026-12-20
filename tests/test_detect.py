@@ -56,6 +56,8 @@ def test_read_flags_prefer_no_follow() -> None:
     from sentinel import fs
 
     assert fs._READ_FLAGS & os.O_NOFOLLOW
+    if hasattr(os, "O_NONBLOCK"):
+        assert fs._READ_FLAGS & os.O_NONBLOCK
     assert fs._DIR_FLAGS & os.O_NOFOLLOW
 
 
@@ -102,6 +104,83 @@ def test_open_inside_cap_returns_no_prefix(tmp_path: Path) -> None:
     exact = open_inside(root, "big.bin", max_bytes=10)
     assert exact.data == b"0123456789"
     assert exact.limitation is None
+
+
+def test_open_inside_discards_partial_bytes_on_a_read_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    note = tmp_path / "note.txt"
+    note.write_bytes(b"example content")
+    read = os.read
+    target = note.stat()
+    reads = 0
+
+    def flaky(fd: int, size: int) -> bytes:
+        nonlocal reads
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) != (target.st_dev, target.st_ino):
+            return read(fd, size)
+        reads += 1
+        if reads == 1:
+            return read(fd, min(4, size))
+        raise OSError(errno.EIO, "simulated storage read error")
+
+    monkeypatch.setattr(os, "read", flaky)
+    result = open_inside(tmp_path, note.name, max_bytes=100)
+    assert reads == 2
+    assert result.data is None
+    assert result.relative_posix is None
+    assert result.limitation == "unreadable path: note.txt"
+
+
+def test_open_inside_bounds_the_read_when_a_checked_file_has_grown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    note = tmp_path / "note.txt"
+    note.write_bytes(b"four")
+    read = os.read
+    target = note.stat()
+    requests: list[int] = []
+
+    def growing(fd: int, size: int) -> bytes:
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) != (target.st_dev, target.st_ino):
+            return read(fd, size)
+        requests.append(size)
+        return b"12345"[:size]
+
+    monkeypatch.setattr(os, "read", growing)
+    opened = open_inside(tmp_path, note.name, max_bytes=4)
+    assert opened.data is None
+    assert opened.limitation == "read skipped, larger than 4 bytes: note.txt"
+    assert requests == [5]
+
+
+@pytest.mark.parametrize(
+    ("manifest", "parser", "error"),
+    [
+        ("package.json", "json", ValueError),
+        ("package.json", "json", RecursionError),
+        ("pyproject.toml", "tomllib", ValueError),
+        ("pyproject.toml", "tomllib", RecursionError),
+    ],
+)
+def test_manifest_parser_resource_failure_does_not_hide_other_components(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manifest: str, parser: str,
+    error: type[Exception],
+) -> None:
+    (tmp_path / manifest).write_text("ordinary fixture input", encoding="utf-8")
+    sibling = tmp_path / "healthy"
+    sibling.mkdir()
+    (sibling / "go.mod").write_text("module example.invalid/test\n\ngo 1.22\n", encoding="utf-8")
+
+    def parse(_text: str) -> object:
+        raise error("simulated parser resource limit")
+
+    monkeypatch.setattr(f"sentinel.detect.{parser}.loads", parse)
+    result = detect(tmp_path)
+    assert _by_id(result)["healthy"].languages == (Language.GO,)
+    assert f"manifest parse error: {manifest}" in result.limitations
 
 
 def test_open_inside_refuses_directory_and_intermediate_symlink(tmp_path: Path) -> None:

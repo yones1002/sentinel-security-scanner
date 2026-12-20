@@ -24,6 +24,7 @@ import os
 import signal
 import subprocess
 import time
+import traceback
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -41,7 +42,7 @@ from sentinel.detect import (
 )
 from sentinel.errors import ScanFailure, ScannerError, UsageError
 from sentinel.fingerprint import fingerprint
-from sentinel.fs import open_inside
+from sentinel.fs import UTF8_PATH_LIMITATION, UTF8_ROOT_ERROR, is_utf8_path, open_inside
 from sentinel.models import (
     Component,
     ComponentKind,
@@ -71,7 +72,7 @@ from sentinel.protocols import (
     ScannerSkip,
     ScanPluginResult,
 )
-from sentinel.redact import redact_finding
+from sentinel.redact import redact_finding, redact_snippet
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +82,8 @@ OUTSIDE_TARGET_REASON = "tool reported a path outside the target"
 _OUTSIDE_SYMLINK = "skipped symlink outside target"
 _SEMGREPIGNORE_SKIP = "project .semgrepignore could not be disabled"
 _READ_SKIPPED = "read skipped"
+_EXTERNAL_STATIC_TOOLS = frozenset({"semgrep", "bandit", "osv", "trivy"})
+_UNSUPPORTED_PATH_TOOL_SKIP = "external tool skipped: tree contains filenames that are not valid UTF-8"
 _REQUEST_CLASSES = frozenset({"read_candidate", "ambiguous", "state_changing"})
 _SENT_METHODS = frozenset({"GET", "HEAD"})
 _SEVERITY_RANK = {item: index for index, item in enumerate(Severity)}
@@ -269,7 +272,7 @@ class _Row:
     rule_pack_version: str | None
     tool_version: str | None
     duration_ms: int
-    status: Literal["executed", "failed"]
+    status: Literal["executed", "skipped", "failed"]
     reason: str | None
     findings: list[Finding]
 
@@ -298,6 +301,8 @@ def _components_for(ctx: ScanContext) -> tuple[tuple[Component, ...], list[str]]
         return (_url_component(ctx),), []
     if ctx.target is None:
         raise UsageError("scan context has no target")
+    if not is_utf8_path(str(ctx.target)):
+        raise UsageError(UTF8_ROOT_ERROR)
     detection = detect(ctx.target, ctx.config.detect)
     components = apply_external_components(
         detection.components,
@@ -379,7 +384,14 @@ def _run_scanners(
     watch_strict: bool,
 ) -> bool:
     problem = False
+    unsupported_paths = UTF8_PATH_LIMITATION in build.limitations
     for scanner in scanners:
+        if watch_strict and unsupported_paths and scanner.name in _EXTERNAL_STATIC_TOOLS:
+            build.skips.append(
+                SkippedScanner(name=scanner.name, reason=_UNSUPPORTED_PATH_TOOL_SKIP, failed=False)
+            )
+            problem = True
+            continue
         probe = scanner.probe(seen)
         if not probe.available:
             build.skips.append(
@@ -455,7 +467,7 @@ def _invoke(
             timed_out = True
         except ScannerError as exc:
             error = exc
-            logger.debug("scanner %s failed", scanner.name, exc_info=True)
+            _debug_scanner_failure(scanner, exc)
         else:
             timed_out = time.monotonic() - started > scanner.timeout_s
         duration_ms = _elapsed_ms(time.monotonic(), started)
@@ -519,10 +531,17 @@ def _normalize(
         if cleaned:
             limitations.append(cleaned)
     skips = [_plugin_skip(scanner, skip) for skip in result.skips]
+    failed = next((skip for skip in skips if skip.failed), None)
+    status: Literal["executed", "skipped", "failed"] = "executed"
+    reason = None
+    if failed is not None:
+        status, reason = "failed", failed.reason
+    elif skips and not result.findings and not result.requests:
+        status, reason = "skipped", skips[0].reason
     return _Outcome(
-        status="executed",
+        status=status,
         duration_ms=duration_ms,
-        reason=None,
+        reason=reason,
         findings=findings,
         skips=skips,
         limitations=limitations,
@@ -663,7 +682,7 @@ def _failed(
 
 @dataclass(frozen=True)
 class _Outcome:
-    status: Literal["executed", "failed"]
+    status: Literal["executed", "skipped", "failed"]
     duration_ms: int
     reason: str | None
     findings: list[Finding]
@@ -692,7 +711,9 @@ def _store_outcome(
         )
     )
     build.skips.extend(outcome.skips)
-    build.limitations.extend(outcome.limitations)
+    for limitation in outcome.limitations:
+        if limitation != UTF8_PATH_LIMITATION or limitation not in build.limitations:
+            build.limitations.append(limitation)
     if outcome.status == "executed":
         _collect_requests(scanner.name, outcome.requests, build)
 
@@ -772,7 +793,7 @@ def _first_ignore_reasons(ignores: Sequence[object]) -> dict[str, str]:
     for rule in ignores:
         fingerprint_hex = rule.fingerprint
         if fingerprint_hex not in reasons:
-            reasons[fingerprint_hex] = rule.reason
+            reasons[fingerprint_hex] = redact_snippet(rule.reason, limit=500) or ""
     return reasons
 
 
@@ -880,6 +901,21 @@ def _plugin_skip(scanner: Scanner, skip: ScannerSkip) -> SkippedScanner:
     return SkippedScanner(name=name, reason=reason, failed=skip.failed)
 
 
+def _debug_scanner_failure(scanner: Scanner, exc: ScannerError) -> None:
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
+    # A full exception traceback includes both the raw tool message and
+    # source lines. Keep frame locations only, with no tool-controlled text.
+    frames = [
+        f"{Path(frame.f_code.co_filename).name}:{lineno} in {frame.f_code.co_name}"
+        for frame, lineno in traceback.walk_tb(exc.__traceback__)
+    ]
+    logger.debug(
+        "scanner %s failed (%s)\nTraceback (frames only):\n%s",
+        scanner.name, type(exc).__name__, "\n".join(frames[-8:]),
+    )
+
+
 def _scanner_failure(scanner: Scanner, exc: ScannerError) -> str:
     detail = _one_line(str(exc), fallback=type(exc).__name__)
     return f"scanner {scanner.name} failed: {detail}"
@@ -887,9 +923,8 @@ def _scanner_failure(scanner: Scanner, exc: ScannerError) -> str:
 
 def _one_line(text: str, *, fallback: str) -> str:
     raw = text.splitlines()[0] if text else ""
-    cleaned = "".join(char for char in raw if char.isprintable()).strip()
-    if len(cleaned) > 300:
-        cleaned = cleaned[:300]
+    masked = redact_snippet(raw, limit=300) or ""
+    cleaned = "".join(char for char in masked if char.isprintable()).strip()
     return cleaned or fallback
 
 

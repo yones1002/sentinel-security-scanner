@@ -750,7 +750,8 @@ def test_outside_symlink_result_rejects_the_invocation(
     report = _run(_context(tmp_path, target=root))
     assert _scan_rows(script)
     assert report.findings == []
-    assert report.scanners.executed[0].status == "executed"
+    assert report.scanners.executed[0].status == "failed"
+    assert report.scanners.executed[0].reason == OUTSIDE_TARGET_REASON
     assert [(item.reason, item.failed) for item in report.scanners.skipped] == [
         (OUTSIDE_TARGET_REASON, True)
     ]
@@ -769,7 +770,8 @@ def test_escaping_path_fails_the_invocation(
     _use_fake(monkeypatch, script)
     report = _run(_context(tmp_path, target=_python_tree(tmp_path)))
     assert report.findings == []
-    assert report.scanners.executed[0].status == "executed"
+    assert report.scanners.executed[0].status == "failed"
+    assert report.scanners.executed[0].reason == OUTSIDE_TARGET_REASON
     assert [(item.reason, item.failed) for item in report.scanners.skipped] == [
         (OUTSIDE_TARGET_REASON, True)
     ]

@@ -16,7 +16,7 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
-_READ_FLAGS = os.O_RDONLY
+_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
 if hasattr(os, "O_NOFOLLOW"):
     _READ_FLAGS |= os.O_NOFOLLOW
 
@@ -26,6 +26,17 @@ if hasattr(os, "O_NOFOLLOW"):
 
 _MAX_SYMLINK_HOPS = 8
 _PERMISSION = frozenset({errno.EACCES, errno.EPERM})
+UTF8_PATH_LIMITATION = "paths skipped: filenames are not valid UTF-8"
+UTF8_ROOT_ERROR = "target path is not valid UTF-8"
+
+
+def is_utf8_path(value: str) -> bool:
+    """Reject filesystem surrogate escapes before these strings enter reports."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -96,6 +107,8 @@ def open_inside(
     if max_bytes is not None and max_bytes < 0:
         raise ValueError("max_bytes must be zero or greater")
     text = candidate.as_posix() if isinstance(candidate, Path) else candidate
+    if not is_utf8_path(text):
+        return _public(_refuse(UTF8_PATH_LIMITATION))
     relative, refusal = _normalize_candidate(text)
     if refusal is not None:
         return _public(_refuse(refusal))
@@ -103,6 +116,8 @@ def open_inside(
         root_real = Path(os.path.realpath(root))
     except OSError:
         return _public(_fail("unreadable", ""))
+    if not is_utf8_path(os.fspath(root_real)):
+        return _public(_refuse(UTF8_ROOT_ERROR))
     if not root_real.is_dir():
         return _public(_fail("unreadable", ""))
     return _public(_read_relative(root_real, relative, max_bytes, hops=0))
@@ -164,9 +179,14 @@ def _read_final(
             return _fail("unreadable", relative)
         if (got.st_dev, got.st_ino) != (info.st_dev, info.st_ino):
             return _fail("mismatch", relative)
+        if not stat.S_ISREG(got.st_mode):
+            return _fail("unusual", relative)
         if max_bytes is not None and got.st_size > max_bytes:
             return _fail("size", relative, max_bytes)
-        data = _read_capped(file_fd, max_bytes)
+        try:
+            data = _read_capped(file_fd, max_bytes)
+        except OSError as exc:
+            return _fail(_errno_reason(exc, missing="unreadable"), relative)
     finally:
         os.close(file_fd)
     if data is None:
@@ -383,7 +403,9 @@ def _read_capped(fd: int, max_bytes: int | None) -> bytes | None:
     chunks: list[bytes] = []
     total = 0
     while True:
-        block = os.read(fd, 65536)
+        # One extra byte distinguishes exactly-at-limit from a growing file.
+        length = 65536 if max_bytes is None else min(65536, max_bytes - total + 1)
+        block = os.read(fd, length)
         if not block:
             break
         total += len(block)

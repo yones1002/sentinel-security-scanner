@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sys
 from pathlib import Path
@@ -11,7 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from sentinel.cli import _nested_unreadable, app, parse_scan_url
-from sentinel.config import DetectLimits
+from sentinel.config import DetectLimits, load_scan_config
 from sentinel.detect import Detection
 from sentinel.errors import AuthorizationError, UsageError
 from sentinel.fs import open_confined_directory
@@ -19,6 +20,7 @@ from sentinel.models import Component, ComponentKind
 from sentinel.protocols import ProbeResult, ScannerSkip, ScanPluginResult
 from sentinel.sandbox.unavailable import DYNAMIC_UNAVAILABLE
 from sentinel.scanners.semgrep import NO_CONFIG_REASON, NON_JSON_REASON, SEMGREPIGNORE_REASON
+from sentinel.scanners.surface import SurfaceScanner
 
 runner = CliRunner()
 AUTH = (
@@ -41,6 +43,165 @@ def _block_scan(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError("run_scan")
 
     monkeypatch.setattr("sentinel.cli.run_scan", refuse)
+
+
+@pytest.mark.parametrize("inside", [False, True], ids=["external", "in-project"])
+@pytest.mark.parametrize("problem", [ValueError, RecursionError])
+def test_config_parser_limits_return_a_clean_cli_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inside: bool,
+    problem: type[Exception],
+) -> None:
+    target = tmp_path / "project"
+    target.mkdir()
+    config = (target if inside else tmp_path) / "sentinel.toml"
+    config.write_text("# harmless fixture\n", encoding="utf-8")
+
+    def parse(_text: str) -> object:
+        raise problem("simulated parser failure")
+
+    monkeypatch.setattr("sentinel.config.tomllib.loads", parse)
+    _block_scan(monkeypatch)
+    result = runner.invoke(app, ["scan", str(target), "--config", str(config)])
+    assert result.exit_code == 1
+    assert "malformed config" in result.stderr
+    assert "simulated parser failure" not in result.stderr
+    assert isinstance(result.exception, SystemExit)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX byte filenames")
+@pytest.mark.parametrize("strict", [False, True])
+def test_scan_reports_unsupported_utf8_names_without_losing_valid_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, strict: bool,
+) -> None:
+    root = tmp_path / "tree"
+    root.mkdir()
+    (root / ".env").write_text("placeholder\n", encoding="utf-8")
+    (root / "go.mod").write_text("module example.invalid/demo\n\ngo 1.22\n", encoding="utf-8")
+    os.mkdir(os.fsencode(root) + b"/legacy-\xff")
+    (root / os.fsdecode(b"\xff.env")).write_bytes(b"fixture only")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "history"))
+
+    class NoExternalProbe:
+        name = "semgrep"
+        modes = frozenset({"static"})
+
+        def probe(self, _ctx: object) -> object:
+            raise AssertionError("external probe must not run on a skipped tree")
+
+    monkeypatch.setattr(
+        "sentinel.cli.builtin_scanners", lambda: (SurfaceScanner(), NoExternalProbe()),
+    )
+    options = ["--strict-tools"] if strict else []
+    result = runner.invoke(app, ["scan", str(root), "--format", "json", "--history", *options])
+
+    assert result.exit_code == (2 if strict else 0), result.output
+    report = json.loads(result.stdout)
+    assert report["strict_failure"] is strict
+    assert report["limitations"].count("paths skipped: filenames are not valid UTF-8") == 1
+    assert any(f["location"]["path"] == ".env" for f in report["findings"])
+    assert report["components"][0]["languages"] == ["go"]
+    skipped = report["scanners"]["skipped"]
+    assert any(
+        row["name"] == "semgrep" and "not valid UTF-8" in row["reason"]
+        for row in skipped
+    )
+    history = runner.invoke(app, ["history", "list"])
+    assert history.exit_code == 0
+    assert report["scan_id"] in history.stdout
+    detected = runner.invoke(app, ["detect", str(root)])
+    assert detected.exit_code == 0
+    assert "paths skipped: filenames are not valid UTF-8" in detected.stderr
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX byte filenames")
+@pytest.mark.parametrize("command", ["detect", "scan"])
+def test_cli_refuses_a_target_path_with_unsupported_utf8(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str,
+) -> None:
+    root = tmp_path / os.fsdecode(b"legacy-\xff")
+    root.mkdir()
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "history"))
+    options = ["--history"] if command == "scan" else []
+    result = runner.invoke(app, [command, str(root), *options])
+    assert result.exit_code == 1
+    assert "target path is not valid UTF-8" in result.stderr
+    assert isinstance(result.exception, SystemExit)
+    assert not (tmp_path / "history").exists()
+
+
+def test_scan_accepts_an_explicit_local_semgrep_rules_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "fixture"
+    root.mkdir()
+    rules = tmp_path / "rules.yml"
+    rules.write_text("rules: []\n", encoding="utf-8")
+    seen: list[Path | None] = []
+    original = load_scan_config
+
+    def capture(*args, **kwargs):
+        loaded = original(*args, **kwargs)
+        seen.append(loaded.config.semgrep_config)
+        return loaded
+
+    monkeypatch.setattr("sentinel.cli.load_scan_config", capture)
+    monkeypatch.setattr("sentinel.cli.builtin_scanners", lambda: (SurfaceScanner(),))
+    _block_network(monkeypatch)
+    result = runner.invoke(app, ["scan", str(root), "--semgrep-config", str(rules)])
+    assert result.exit_code == 0, result.stderr
+    assert seen == [rules]
+
+
+@pytest.mark.parametrize("location", ["missing", "in-target", "alias-into-target", "directory"])
+def test_scan_refuses_untrusted_or_unusable_semgrep_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, location: str,
+) -> None:
+    root = tmp_path / "fixture"
+    root.mkdir()
+    local = root / "rules.yml"
+    local.write_text("rules: []\n", encoding="utf-8")
+    candidate = tmp_path / "rules.yml"
+    if location == "in-target":
+        candidate = local
+    elif location == "alias-into-target":
+        candidate.symlink_to(local)
+    elif location == "directory":
+        candidate.mkdir()
+    _block_scan(monkeypatch)
+    _block_network(monkeypatch)
+    result = runner.invoke(app, ["scan", str(root), "--semgrep-config", str(candidate)])
+    assert result.exit_code == 1
+    expected = ("outside the scan target" if location in {"in-target", "alias-into-target"}
+                else "local rules file")
+    assert expected in result.stderr
+
+
+@pytest.mark.parametrize("inside", [False, True], ids=["external", "in-project"])
+def test_scan_accepts_only_an_external_osv_offline_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inside: bool,
+) -> None:
+    target = tmp_path / "fixture"
+    target.mkdir()
+    cache = (target if inside else tmp_path) / "offline-db"
+    cache.mkdir()
+    seen: list[Path | None] = []
+
+    def capture(*args, **kwargs):
+        loaded = load_scan_config(*args, **kwargs)
+        seen.append(loaded.config.osv_offline_db)
+        return loaded
+
+    monkeypatch.setattr("sentinel.cli.load_scan_config", capture)
+    monkeypatch.setattr("sentinel.cli.builtin_scanners", lambda: (SurfaceScanner(),))
+    _block_network(monkeypatch)
+    result = runner.invoke(app, ["scan", str(target), "--osv-offline-db", str(cache)])
+    if inside:
+        assert result.exit_code == 1
+        assert "outside the scan target" in result.stderr
+        assert seen == []
+    else:
+        assert result.exit_code == 0, result.stderr
+        assert seen == [cache]
 
 
 def test_dynamic_without_authorization_exits_4(

@@ -90,6 +90,19 @@ def _assert_clean(report) -> None:
     assert CANARY not in report.model_dump_json()
 
 
+def test_surface_budget_counts_unsupported_names_in_alphabetical_order() -> None:
+    names = [("a-\udcff", "file"), ("z-\udcff", "file")]
+    later = _plan_entries([names[1], ("safe.txt", "file")], file_budget=1, dir_slots=1, depth=0)
+    assert later.unsupported_names is True
+    assert later.file_overflow is True
+    assert later.files == (("safe.txt", "file"),)
+
+    earlier = _plan_entries([names[0], ("safe.txt", "file")], file_budget=1, dir_slots=1, depth=0)
+    assert earlier.unsupported_names is True
+    assert earlier.file_overflow is True
+    assert earlier.files == (("a-\udcff", "unsupported-name"),)
+
+
 def test_skip_names_match_the_detector() -> None:
     assert SKIP_DIRECTORY_NAMES == _SKIP_DIRS
 
@@ -301,6 +314,17 @@ def test_k8s_literal_uses_the_parent_directory(tmp_path: Path) -> None:
     ]
     assert _by_rule(report, K8S)[0].confidence.value == "low"
     _assert_clean(report)
+
+
+def test_non_utf8_compose_file_records_a_limitation_and_keeps_other_findings(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "repo"
+    _write(root, ".env", "placeholder\n")
+    (root / "compose.yml").write_bytes(b"services:\n  example:\n    note: \xff\n")
+    _, report = _scan(root)
+    assert ENV in _ids(report)
+    assert "surface skipped non-UTF-8 content: compose.yml" in report.limitations
 
 
 def test_oversize_compose_file_is_not_read(tmp_path: Path) -> None:

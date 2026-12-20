@@ -7,13 +7,18 @@ import json
 import os
 import sqlite3
 import stat
+import subprocess
+import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from threading import Event, current_thread
 
 import pytest
 from typer.testing import CliRunner
 
+from sentinel import cli
 from sentinel.cli import app
 from sentinel.config import (
     Authorization,
@@ -24,6 +29,7 @@ from sentinel.config import (
 )
 from sentinel.engine import BANDIT_DISABLED_REASON, run_scan
 from sentinel.errors import ScanFailure, UsageError
+from sentinel.history import store as history_store
 from sentinel.history.store import (
     CURRENT_VERSION,
     REPORT_SCHEMA_VERSION,
@@ -437,6 +443,23 @@ def test_two_scans_round_trip_and_revalidate_findings(
         conn.close()
 
 
+def test_history_save_masks_secret_text_from_a_direct_store_caller(tmp_path: Path) -> None:
+    store = _open(tmp_path)
+    finding = _finding()
+    snippet = '{"api_token":"PRIVATE-REPORT-CANARY","label":"keep"}'
+    finding = finding.model_copy(update={
+        "evidence": finding.evidence.model_copy(update={"snippet": snippet}),
+    })
+    report = _report(finding)
+
+    store.save(report, _config())
+
+    saved = store.load(report.scan_id).findings[0]
+    assert saved.fingerprint == finding.fingerprint
+    assert saved.evidence.snippet == '{"api_token":"***","label":"keep"}'
+    assert b"PRIVATE-REPORT-CANARY" not in store.path.read_bytes()
+
+
 def test_duplicate_scan_id_and_corrupt_finding_are_refused(tmp_path: Path) -> None:
     store = _open(tmp_path)
     report = _report(_finding())
@@ -578,6 +601,92 @@ def test_version_0_migrates_by_copy_and_replace(
         conn.close()
 
 
+@pytest.mark.parametrize("legacy", [False, True], ids=["new", "legacy"])
+def test_concurrent_preparation_keeps_the_pending_copy_and_all_scans(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool,
+) -> None:
+    path = tmp_path / "sentinel" / "history.db"
+    previous = _report(_finding(title="Keep existing scan"))
+    if legacy:
+        _version0(path, previous)
+    first, second = (_report(_finding(title=title)) for title in ("First", "Second"))
+    pending = path.with_suffix(".db.next")
+    first_paused = Event()
+    resume = Event()
+    second_started = Event()
+    sync = history_store._fsync_file
+
+    def pause_before_replace(candidate: Path) -> None:
+        if candidate == pending and not first_paused.is_set():
+            first_paused.set()
+            assert resume.wait(timeout=5), "test did not release the first preparation"
+        sync(candidate)
+
+    def open_and_save(report: ScanReport, started: Event | None = None) -> None:
+        if started is not None:
+            started.set()
+        open_history(path).save(report, _config())
+
+    monkeypatch.setattr(history_store, "_fsync_file", pause_before_replace)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        one = pool.submit(open_and_save, first)
+        try:
+            assert first_paused.wait(timeout=3)
+            before = pending.read_bytes()
+            two = pool.submit(open_and_save, second, second_started)
+            assert second_started.wait(timeout=3)
+            with pytest.raises(TimeoutError):
+                two.result(timeout=0.25)
+            assert pending.read_bytes() == before
+        finally:
+            resume.set()
+        one.result(timeout=5)
+        two.result(timeout=5)
+
+    expected = {first.scan_id, second.scan_id}
+    if legacy:
+        expected.add(previous.scan_id)
+    assert {row.scan_id for row in open_history(path).list_scans()} == expected
+    assert not pending.exists()
+
+
+def test_history_preparation_timeout_is_safe_across_processes(tmp_path: Path) -> None:
+    path = tmp_path / "sentinel" / "history.db"
+    report = _report(_finding())
+    _version0(path, report)
+    original = path.read_bytes()
+    pending = path.with_suffix(".db.next")
+    pending.write_bytes(b"pending recovery file")
+    lock = sqlite3.connect(path.with_suffix(".db.prepare-lock"), isolation_level=None)
+    script = """
+from pathlib import Path
+import sys
+from sentinel.errors import ScanFailure
+from sentinel.history import store
+store._PREPARATION_TIMEOUT_S = 0.05
+try:
+    store.open_history(Path(sys.argv[1]))
+except ScanFailure as exc:
+    print(exc, file=sys.stderr)
+    raise SystemExit(2)
+"""
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    try:
+        lock.execute("BEGIN IMMEDIATE")
+        child = subprocess.run(
+            [sys.executable, "-c", script, str(path)],
+            capture_output=True, text=True, timeout=5, env=env, check=False,
+        )
+        assert child.returncode == 2
+        assert child.stderr.strip() == "history preparation is busy; try again"
+        assert pending.read_bytes() == b"pending recovery file"
+        assert path.read_bytes() == original
+    finally:
+        lock.close()
+    assert open_history(path).load(report.scan_id) == report
+    assert not pending.exists()
+
+
 def test_failed_replace_keeps_the_original_and_the_next_open_retries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -657,7 +766,7 @@ def test_run_scan_persists_before_it_returns(tmp_path: Path) -> None:
     assert loaded.totals == report.totals
 
 
-def test_cli_history_round_trip_and_refuses_compare_html_and_maintenance(
+def test_cli_history_report_formats_and_maintenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     xdg = tmp_path / "xdg"
@@ -767,6 +876,70 @@ def test_history_list_does_not_migrate_or_remove_a_pending_copy(
     assert pending.read_bytes() == b"keep pending migration copy"
     assert path.read_bytes() == initial_bytes
     assert stat.S_IMODE(path.stat().st_mode) == initial_mode
+    assert not path.with_suffix(".db.prepare-lock").exists()
+
+
+def test_history_list_json_and_limit_preserve_utc_order_and_do_not_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    store = open_history()
+    tied = datetime(2026, 12, 20, 10, tzinfo=UTC)
+    later = tied + timedelta(microseconds=1)
+    target = "/products/پروژه\tline\n"
+    first_id = "00000000-0000-4000-8000-000000000001"
+    second_id = "00000000-0000-4000-8000-000000000002"
+    newest_id = "00000000-0000-4000-8000-000000000003"
+    # The raw ISO strings have a different order than the actual UTC instants.
+    minus_three = timezone(-timedelta(hours=3))
+    plus_three = timezone(timedelta(hours=3))
+    for scan_id, stamp in (
+        (second_id, tied.astimezone(plus_three)),
+        (first_id, tied),
+        (newest_id, later.astimezone(minus_three)),
+    ):
+        report = _report(_finding(), scan_id=scan_id).model_copy(update={
+            "target": target, "started_at": stamp, "finished_at": stamp,
+        })
+        store.save(report, _config())
+    original = store.path.read_bytes()
+
+    result = runner.invoke(app, ["history", "list", "--format", "json", "--limit", "2"])
+    assert result.exit_code == 0, result.stderr
+    assert json.loads(result.stdout) == [
+        {"scan_id": newest_id, "started_at": later.isoformat(), "target": target, "finding_count": 1},
+        {"scan_id": first_id, "started_at": tied.isoformat(), "target": target, "finding_count": 1},
+    ]
+
+    tsv = runner.invoke(app, ["history", "list"])
+    limited = runner.invoke(app, ["history", "list", "--limit", "2"])
+    assert tsv.exit_code == limited.exit_code == 0
+    assert len(tsv.stdout.splitlines()) == 4
+    assert tsv.stdout.splitlines()[0] == "scan_id\tstarted_at\ttarget\tfinding_count"
+    assert limited.stdout.splitlines() == tsv.stdout.splitlines()[:3]
+    assert store.path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "flags,status,expected",
+    [
+        (["--format", "json"], 0, None),
+        (["--limit", "0"], 1, "--limit"),
+        (["--format", "other"], 1, "unknown history format"),
+    ],
+)
+def test_history_list_options_do_not_create_a_missing_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    flags: list[str], status: int, expected: str | None,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    result = runner.invoke(app, ["history", "list", *flags])
+    assert result.exit_code == status
+    if expected is None:
+        assert json.loads(result.stdout) == []
+    else:
+        assert expected in result.stderr
+    assert not default_history_path().exists()
 
 
 def test_history_prune_uses_absolute_cutoff_and_cascades(tmp_path: Path) -> None:
@@ -790,6 +963,64 @@ def test_history_prune_uses_absolute_cutoff_and_cascades(tmp_path: Path) -> None
         } == {scan.scan_id for scan in scans[1:]}
     finally:
         conn.close()
+
+
+def test_loading_a_report_keeps_one_snapshot_while_prune_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _open(tmp_path)
+    report = _report(_finding())
+    store.save(report, _config())
+    reader_between_queries = Event()
+    allow_findings_query = Event()
+    prune_has_selected_rows = Event()
+    connect = store.connect
+    stale = history_store._stale_ids
+
+    class PausedReader:
+        def __init__(self, connection: sqlite3.Connection) -> None:
+            self.connection = connection
+
+        def execute(self, query: str, params: tuple[str, ...] = ()) -> sqlite3.Cursor:
+            if "SELECT fingerprint, severity" in query:
+                reader_between_queries.set()
+                assert allow_findings_query.wait(timeout=5)
+            return self.connection.execute(query, params)
+
+        def close(self) -> None:
+            self.connection.close()
+
+    def connect_for_test() -> sqlite3.Connection | PausedReader:
+        connection = connect()
+        if current_thread().name.startswith("history-reader"):
+            return PausedReader(connection)
+        return connection
+
+    def stale_for_test(conn: sqlite3.Connection, cutoff: datetime) -> list[tuple[str]]:
+        result = stale(conn, cutoff)
+        prune_has_selected_rows.set()
+        return result
+
+    monkeypatch.setattr(store, "connect", connect_for_test)
+    monkeypatch.setattr(history_store, "_stale_ids", stale_for_test)
+    with (
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="history-reader") as reader,
+        ThreadPoolExecutor(max_workers=1) as writer,
+    ):
+        reading = reader.submit(store.load, report.scan_id)
+        try:
+            assert reader_between_queries.wait(timeout=3)
+            pruning = writer.submit(store.prune, 1, now=report.started_at + timedelta(days=2))
+            assert prune_has_selected_rows.wait(timeout=3)
+            with pytest.raises(TimeoutError):
+                pruning.result(timeout=0.25)
+        finally:
+            allow_findings_query.set()
+        assert reading.result(timeout=5) == report
+        assert pruning.result(timeout=5) == 1
+
+    with pytest.raises(UsageError, match="unknown scan_id"):
+        store.load(report.scan_id)
 
 
 def test_prune_rolls_back_if_a_stored_timestamp_is_invalid(tmp_path: Path) -> None:
@@ -1040,15 +1271,70 @@ def test_cli_compare_json_markdown_and_missing_baseline(
     assert "unknown scan_id: absent" in missing.stderr
 
 
-def test_missing_compare_id_does_not_create_history(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("save_history", [False, True])
+@pytest.mark.parametrize("existing_history", [False, True])
+def test_missing_compare_id_stops_before_running_or_saving_a_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, save_history: bool,
+    existing_history: bool,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    path = default_history_path()
+    before = None
+    if existing_history:
+        open_history().save(_report(_finding()), _config())
+        before = path.read_bytes()
+
+    target = tmp_path / "tree"
+    target.mkdir()
+    output = tmp_path / "comparison.html"
+    output.write_text("existing report", encoding="utf-8")
+    scanned = False
+    original = cli.run_scan
+
+    def track(*args, **kwargs):
+        nonlocal scanned
+        scanned = True
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "run_scan", track)
+    flags = ["--history"] if save_history else []
+    result = runner.invoke(
+        app, ["scan", "--compare", "missing", "--format", "html", "--output",
+              str(output), *flags, str(target)]
+    )
+    assert result.exit_code == 1
+    assert "unknown scan_id: missing" in result.stderr
+    assert not scanned
+    assert (path.read_bytes() if path.exists() else None) == before
+    assert output.read_text(encoding="utf-8") == "existing report"
+
+
+def test_scan_compare_keeps_the_validated_baseline_if_history_is_pruned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     target = tmp_path / "tree"
     target.mkdir()
-    result = runner.invoke(app, ["scan", "--compare", "missing", str(target)])
-    assert result.exit_code == 1
-    assert not (tmp_path / "xdg" / "sentinel" / "history.db").exists()
+    baseline = _report(_finding())
+    store = open_history()
+    store.save(baseline, _config())
+
+    def prune_then_scan(*args, **kwargs):
+        assert store.prune(1, now=baseline.started_at + timedelta(days=2)) == 1
+        return run_scan(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "run_scan", prune_then_scan)
+    result = runner.invoke(app, [
+        "scan", "--history", "--compare", baseline.scan_id, "--format", "json", str(target),
+    ])
+    assert result.exit_code == 0, result.stderr
+    report = ScanReport.model_validate_json(result.stdout)
+    assert report.comparison is not None
+    assert report.comparison.baseline_scan_id == baseline.scan_id
+    assert report.comparison.resolved == [baseline.findings[0].fingerprint]
+    assert store.load(report.scan_id).scan_id == report.scan_id
+    with pytest.raises(UsageError, match="unknown scan_id"):
+        store.load(baseline.scan_id)
 
 
 def test_cli_compare_formats_threshold_and_history_errors(
@@ -1106,7 +1392,45 @@ def test_cli_compare_read_failure_exits_2(
         del self, scan_id
         raise ScanFailure("history database cannot be read")
 
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+
+    def must_not_scan(*_args, **_kwargs):
+        pytest.fail("scan ran before verifying that the baseline could be read")
+
+    monkeypatch.setattr(cli, "run_scan", must_not_scan)
     monkeypatch.setattr(HistoryStore, "load", unreadable)
-    result = runner.invoke(app, ["scan", "--compare", "baseline", str(target)])
+    result = runner.invoke(app, ["scan", "--compare", "baseline", "--history", str(target)])
     assert result.exit_code == 2
     assert "history database cannot be read" in result.stderr
+    assert not default_history_path().exists()
+
+
+@pytest.mark.parametrize("format_id", ["json", "markdown", "html"])
+def test_incomplete_saved_scan_does_not_report_a_baseline_finding_as_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, format_id: str,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    baseline = _report(_finding())
+    executed = baseline.scanners.executed[0].model_copy(
+        update={"status": "failed", "finding_count": 0}
+    )
+    incomplete = _report(executed=[executed])
+    store = open_history()
+    store.save(baseline, _config())
+    store.save(incomplete, _config())
+    result = runner.invoke(app, [
+        "report", "--scan-id", incomplete.scan_id, "--compare", baseline.scan_id,
+        "--format", format_id,
+    ])
+    assert result.exit_code == 0, result.stderr
+    assert "not classified as resolved" in result.stdout
+    if format_id == "json":
+        comparison = ScanReport.model_validate_json(result.stdout).comparison
+        assert comparison is not None
+        assert comparison.resolved == comparison.resolved_findings == []
+    elif format_id == "html":
+        assert '<section id="comparison">' in result.stdout
+        assert "Resolved (0)" in result.stdout
+        assert "Resolved finding details" not in result.stdout
+    else:
+        assert "### Resolved finding" not in result.stdout

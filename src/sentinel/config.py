@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import stat
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sentinel.errors import UsageError
@@ -75,6 +75,7 @@ class ScanConfig:
     component_overrides: tuple[ComponentOverride, ...]
     ignores: tuple[IgnoreRule, ...]
     confirm_ambiguous_reads: bool = False
+    osv_offline_db: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ def load_scan_config(
     fail_on: str = "none",
     history: bool = False,
     semgrep_config: Path | None = None,
+    osv_offline_db: Path | None = None,
     confirm_ambiguous_reads: bool = False,
     detect: DetectLimits | None = None,
 ) -> LoadedConfig:
@@ -116,6 +118,7 @@ def load_scan_config(
         fail_on=fail_on,
         history=history,
         semgrep_config=semgrep_config,
+        osv_offline_db=osv_offline_db,
         component_overrides=(),
         ignores=(),
         confirm_ambiguous_reads=confirm_ambiguous_reads,
@@ -136,16 +139,7 @@ def load_scan_config(
         return LoadedConfig(base, limitations, authorization)
     overrides = _component_overrides(data.get("components", []), target)
     ignores = _ignore_rules(data.get("ignore", []))
-    config = ScanConfig(
-        detect=base.detect,
-        strict_tools=base.strict_tools,
-        fail_on=base.fail_on,
-        history=base.history,
-        semgrep_config=base.semgrep_config,
-        component_overrides=overrides,
-        ignores=ignores,
-        confirm_ambiguous_reads=confirm_ambiguous_reads,
-    )
+    config = replace(base, component_overrides=overrides, ignores=ignores)
     return LoadedConfig(config, (), authorization)
 
 
@@ -157,24 +151,22 @@ def _read_config(config_path: Path, target: Path | None) -> tuple[dict[str, obje
             if opened.limitation and opened.limitation.startswith("read skipped"):
                 raise UsageError("config file exceeds size limit")
             raise UsageError("config file cannot be read")
-        try:
-            parsed = tomllib.loads(opened.data.decode("utf-8"))
-        except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-            raise UsageError("malformed config") from exc
-        if not isinstance(parsed, dict):
-            raise UsageError("malformed config")
-        return parsed, True
+        return _decode_config(opened.data), True
     try:
         raw = _read_bounded(config_path)
     except OSError as exc:
         raise UsageError("config file cannot be read") from exc
+    return _decode_config(raw), False
+
+
+def _decode_config(raw: bytes) -> dict[str, object]:
     try:
         parsed = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise UsageError("malformed config") from exc
     if not isinstance(parsed, dict):
         raise UsageError("malformed config")
-    return parsed, False
+    return parsed
 
 
 def _read_bounded(path: Path) -> bytes:
