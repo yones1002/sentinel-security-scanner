@@ -18,7 +18,14 @@ from pathlib import Path
 
 from sentinel.config import ComponentOverride, DetectLimits
 from sentinel.errors import ScanFailure, UsageError
-from sentinel.fs import classify_symlink, open_confined_directory, open_inside
+from sentinel.fs import (
+    UTF8_PATH_LIMITATION,
+    UTF8_ROOT_ERROR,
+    classify_symlink,
+    is_utf8_path,
+    open_confined_directory,
+    open_inside,
+)
 from sentinel.models import Component, ComponentKind, Framework, Language
 
 _MANIFEST_BYTES = 1_048_576
@@ -131,6 +138,8 @@ def detect(target: Path, limits: DetectLimits | None = None) -> Detection:
         root = Path(os.path.realpath(target))
     except OSError as exc:
         raise ScanFailure("target root cannot be listed") from exc
+    if not is_utf8_path(os.fspath(root)):
+        raise UsageError(UTF8_ROOT_ERROR)
     walker = _Walker(root, bounds)
     nodes = walker.walk()
     by_rel = {node.rel: node for node in nodes}
@@ -243,6 +252,7 @@ class _Walker:
         self._symlink_seen: set[str] = set()
         self._reads: dict[str, bytes | None] = {}
         self._directory_overflow = False
+        self._unsupported_name_seen = False
 
     def walk(self) -> list[_Node]:
         nodes: list[_Node] = []
@@ -313,6 +323,18 @@ class _Walker:
                     break
                 name = entry.name
                 if name in {"", ".", ".."}:
+                    continue
+                if not is_utf8_path(name):
+                    if not self._unsupported_name_seen:
+                        self._unsupported_name_seen = True
+                        self.limitations.append(UTF8_PATH_LIMITATION)
+                    # Count skipped file entries against the existing budget.
+                    try:
+                        is_directory = entry.is_dir(follow_symlinks=False)
+                    except OSError:
+                        is_directory = False
+                    if not is_directory and not self._accept_file():
+                        break
                     continue
                 child = name if rel == "" else f"{rel}/{_nfc(name)}"
                 child = _nfc(child)
@@ -492,7 +514,7 @@ def _directory_has_dotnet_project(fd: int) -> bool:
     try:
         for entry in iterator:
             name = entry.name
-            if not name.endswith((".csproj", ".sln")):
+            if not is_utf8_path(name) or not name.endswith((".csproj", ".sln")):
                 continue
             try:
                 info = os.lstat(name, dir_fd=fd)

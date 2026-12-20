@@ -566,6 +566,8 @@ Shell-out adapters (Semgrep, Bandit, OSV-Scanner, Trivy) do not get a free pass.
 
 Honest limitation, printed in the milestone 1 README and in `SECURITY.md`: `open_inside` confines Sentinel's own reads. It does not make an external process incapable of `open()` if that process is handed the directory and ignores flags. That case fails closed as the skip above. A local path scan, including one started from a future dashboard, reads the operator's original tree. Semgrep, Bandit, OSV-Scanner, and Trivy still run with the current user's permissions. That dashboard path is not a sandbox. The same limit is restated in [Dashboard supervision constraints](#dashboard-supervision-constraints).
 
+An undecodable target root is a usage error. Entries whose names cannot be encoded in UTF-8 are skipped without displaying the raw name; the scan reports one limitation and valid entries are still scanned by the built-in scanner. Such file entries still count toward the file ceiling. The optional external static tools are skipped when detection reports this limitation, because the detector could not inspect every affected path.
+
 Skip directory names `.git`, `node_modules`, `vendor`, `venv`, `.venv`, `dist`, `build`, `target`, `__pycache__`, `.tox`, `.eggs`. Also skip `bin` and `obj` only when that directory's parent contains a `*.csproj` or `*.sln`, so a Go `bin` directory is not skipped just for its name.
 
 Depth counts the target as 0. A directory at depth 8 is visited and its files are considered. Its children are not passed to `scandir`. The first time a descent is refused, append one limitation: `detection did not descend below depth 8; deeper paths were not scanned`. Do not append it again.

@@ -16,7 +16,8 @@ Updated 2026-12-20. This is a snapshot, not a substitute for the
 - Regression tests use temporary databases only. They exercise simultaneous
   new and legacy opens, lock contention across processes, and a saved report
   read during pruning. The same branch tests that read errors and parser limits
-  do not crash a static scan, while invalid explicit config is refused.
+  do not crash a static scan, while invalid explicit config is refused. On POSIX,
+  unrepresentable nested names no longer prevent valid UTF-8 reports.
 
 ## Verified capabilities
 

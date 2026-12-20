@@ -42,7 +42,7 @@ from sentinel.detect import (
 )
 from sentinel.errors import ScanFailure, ScannerError, UsageError
 from sentinel.fingerprint import fingerprint
-from sentinel.fs import open_inside
+from sentinel.fs import UTF8_PATH_LIMITATION, UTF8_ROOT_ERROR, is_utf8_path, open_inside
 from sentinel.models import (
     Component,
     ComponentKind,
@@ -82,6 +82,8 @@ OUTSIDE_TARGET_REASON = "tool reported a path outside the target"
 _OUTSIDE_SYMLINK = "skipped symlink outside target"
 _SEMGREPIGNORE_SKIP = "project .semgrepignore could not be disabled"
 _READ_SKIPPED = "read skipped"
+_EXTERNAL_STATIC_TOOLS = frozenset({"semgrep", "bandit", "osv", "trivy"})
+_UNSUPPORTED_PATH_TOOL_SKIP = "external tool skipped: tree contains filenames that are not valid UTF-8"
 _REQUEST_CLASSES = frozenset({"read_candidate", "ambiguous", "state_changing"})
 _SENT_METHODS = frozenset({"GET", "HEAD"})
 _SEVERITY_RANK = {item: index for index, item in enumerate(Severity)}
@@ -299,6 +301,8 @@ def _components_for(ctx: ScanContext) -> tuple[tuple[Component, ...], list[str]]
         return (_url_component(ctx),), []
     if ctx.target is None:
         raise UsageError("scan context has no target")
+    if not is_utf8_path(str(ctx.target)):
+        raise UsageError(UTF8_ROOT_ERROR)
     detection = detect(ctx.target, ctx.config.detect)
     components = apply_external_components(
         detection.components,
@@ -380,7 +384,14 @@ def _run_scanners(
     watch_strict: bool,
 ) -> bool:
     problem = False
+    unsupported_paths = UTF8_PATH_LIMITATION in build.limitations
     for scanner in scanners:
+        if watch_strict and unsupported_paths and scanner.name in _EXTERNAL_STATIC_TOOLS:
+            build.skips.append(
+                SkippedScanner(name=scanner.name, reason=_UNSUPPORTED_PATH_TOOL_SKIP, failed=False)
+            )
+            problem = True
+            continue
         probe = scanner.probe(seen)
         if not probe.available:
             build.skips.append(
@@ -693,7 +704,9 @@ def _store_outcome(
         )
     )
     build.skips.extend(outcome.skips)
-    build.limitations.extend(outcome.limitations)
+    for limitation in outcome.limitations:
+        if limitation != UTF8_PATH_LIMITATION or limitation not in build.limitations:
+            build.limitations.append(limitation)
     if outcome.status == "executed":
         _collect_requests(scanner.name, outcome.requests, build)
 

@@ -27,6 +27,7 @@ from sentinel.config import load_scan_config
 from sentinel.detect import apply_external_components, detect
 from sentinel.engine import run_scan
 from sentinel.errors import AuthorizationError, ExitCode, ScanFailure, UsageError
+from sentinel.fs import UTF8_PATH_LIMITATION, UTF8_ROOT_ERROR, is_utf8_path
 from sentinel.history.compare import compare_reports, comparison_limitations
 from sentinel.history.store import (
     HISTORY_FILE_SUFFIXES,
@@ -236,6 +237,8 @@ def _refuse(message: str) -> int:
 
 
 def _detect(path: Path, config: Path | None) -> int:
+    if not is_utf8_path(str(path.resolve())):
+        raise UsageError(UTF8_ROOT_ERROR)
     loaded = load_scan_config(config, target=path, attested=False)
     found = detect(path, loaded.config.detect)
     components = apply_external_components(found.components, loaded.config.component_overrides)
@@ -253,6 +256,8 @@ def _detect(path: Path, config: Path | None) -> int:
             )
         )
     typer.echo("\n".join(lines))
+    if UTF8_PATH_LIMITATION in found.limitations:
+        typer.echo(UTF8_PATH_LIMITATION, err=True)
     if found.nested_unreadable:
         return int(ExitCode.SCAN_FAILURE)
     return int(ExitCode.SUCCESS)
@@ -326,8 +331,12 @@ def _scan(
         raise UsageError("URL mode cannot be combined with --static")
     if report_format not in _FORMATS:
         raise UsageError(f"unknown format: {report_format}")
-    if path is not None and not path.is_dir():
-        raise UsageError("path does not exist or is not a directory")
+    if path is not None:
+        if not path.is_dir():
+            raise UsageError("path does not exist or is not a directory")
+        path = path.resolve()
+        if not is_utf8_path(str(path)):
+            raise UsageError(UTF8_ROOT_ERROR)
     loaded = load_scan_config(
         config,
         target=path,
@@ -347,7 +356,7 @@ def _scan(
         context = ScanContext(
             scan_id=str(uuid.uuid4()),
             mode=ScanMode.STATIC,
-            target=path.resolve(),
+            target=path,
             url=None,
             url_host=None,
             pinned_address=None,

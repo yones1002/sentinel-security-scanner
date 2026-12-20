@@ -21,7 +21,7 @@ from sentinel import __version__
 from sentinel.config import DetectLimits
 from sentinel.errors import ScanFailure
 from sentinel.fingerprint import fingerprint
-from sentinel.fs import open_confined_directory, open_inside
+from sentinel.fs import UTF8_PATH_LIMITATION, is_utf8_path, open_confined_directory, open_inside
 from sentinel.models import (
     Confidence,
     Evidence,
@@ -247,6 +247,7 @@ class _DirectoryPlan:
     git_dir: bool
     deep_name: str | None
     unreadable: tuple[str, ...]
+    unsupported_names: bool
 
     @property
     def retained_entries(self) -> int:
@@ -335,9 +336,16 @@ def _plan_entries(
     git_dir = False
     deep_name: str | None = None
     seen = 0
+    unsupported_names = False
     for name, kind in entries:
         seen += 1
         if name in {"", ".", ".."}:
+            continue
+        if not is_utf8_path(name):
+            unsupported_names = True
+            if kind in {"file", "symlink"}:
+                file_count += 1
+                _offer(files, budget + 1, _HeapName(name, "unsupported-name"))
             continue
         if kind == "unreadable":
             unreadable.append(name)
@@ -371,6 +379,7 @@ def _plan_entries(
         _offer(dirs, slots, _HeapName(name, "dir"))
     return _finish_plan(
         seen=seen,
+        unsupported_names=unsupported_names,
         budget=budget,
         slots=slots,
         files=files,
@@ -389,6 +398,7 @@ def _plan_entries(
 def _finish_plan(
     *,
     seen: int,
+    unsupported_names: bool,
     budget: int,
     slots: int,
     files: list[_HeapName],
@@ -442,6 +452,7 @@ def _finish_plan(
         unreadable = [name for name in unreadable if name < cutoff]
     return _DirectoryPlan(
         seen=seen,
+        unsupported_names=unsupported_names,
         dotnet=dotnet,
         files=kept_files,
         file_overflow=file_overflow,
@@ -483,6 +494,8 @@ def _apply_plan(
 ) -> None:
     """Replay the bounded selection in alphabetical order."""
 
+    if plan.unsupported_names:
+        state.note(UTF8_PATH_LIMITATION)
     events: list[tuple[str, str, str]] = []
     for name, kind in plan.files:
         events.append((name, "file", kind))
@@ -496,6 +509,9 @@ def _apply_plan(
         events.append((plan.deep_name, "deep", ""))
     events.sort()
     for name, action, kind in events:
+        if kind == "unsupported-name":
+            state.take_file()
+            continue
         child = _child(rel, name)
         if action == "unreadable":
             state.note(f"unreadable path: {child}")

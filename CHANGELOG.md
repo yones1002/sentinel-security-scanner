@@ -15,6 +15,8 @@ Version `0.1.0` is reserved for the completed milestone 1 static preview describ
 - Mask likely secrets in scanner diagnostics and omit raw scanner exception text and source lines from debug tracebacks.
 - Keep the static scan running after a file read or manifest parsing failure, record skipped non-UTF-8 content, and bound reads of files that grow mid-scan. Invalid explicit configuration is instead refused with a normal CLI error.
 
+- Report unrepresentable filesystem names without breaking UTF-8 reports; skip optional external tools when detection cannot inspect those paths.
+
 ### Added
 
 - Local scan history listing and explicit age-based pruning. Prune deletes old

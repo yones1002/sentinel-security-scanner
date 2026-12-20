@@ -90,6 +90,19 @@ def _assert_clean(report) -> None:
     assert CANARY not in report.model_dump_json()
 
 
+def test_surface_budget_counts_unsupported_names_in_alphabetical_order() -> None:
+    names = [("a-\udcff", "file"), ("z-\udcff", "file")]
+    later = _plan_entries([names[1], ("safe.txt", "file")], file_budget=1, dir_slots=1, depth=0)
+    assert later.unsupported_names is True
+    assert later.file_overflow is True
+    assert later.files == (("safe.txt", "file"),)
+
+    earlier = _plan_entries([names[0], ("safe.txt", "file")], file_budget=1, dir_slots=1, depth=0)
+    assert earlier.unsupported_names is True
+    assert earlier.file_overflow is True
+    assert earlier.files == (("a-\udcff", "unsupported-name"),)
+
+
 def test_skip_names_match_the_detector() -> None:
     assert SKIP_DIRECTORY_NAMES == _SKIP_DIRS
 
