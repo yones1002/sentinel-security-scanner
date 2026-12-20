@@ -67,6 +67,24 @@ This is the design-contract matrix from [the architecture](docs/sentinel-archite
 
 Static scans read the original target tree. Sentinel confines its own reads, but external tools keep the current user's file permissions; inspect only authorized trees and account for tool trust. In-repository configuration cannot grant authorization or enable network checks. Sentinel does not modify the target or validate discovered credentials. See the [security model](docs/security-model.md) and [full architecture](docs/sentinel-architecture.md).
 
+## Verify release packages
+
+From a clean checkout with Python 3.12 or 3.13:
+
+```bash
+python -m pip install build
+python -m build --outdir dist
+python scripts/verify_static_distributions.py dist
+```
+
+Use a fresh `dist` directory. The preflight installs each archive into its own
+temporary environment, checks the packaged license, Docker image index and
+HTML template, and runs a static scan on a synthetic local fixture. It also
+checks JSON/HTML output and SQLite history without picking up external
+scanner binaries. Package installation can use the configured package index;
+the fixture scan does not contact any network target. CI runs the same
+preflight on Python 3.12 and 3.13.
+
 ## Tests and license
 
 ```bash

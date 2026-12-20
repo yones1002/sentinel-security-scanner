@@ -42,6 +42,21 @@ Updated 2026-12-20. This is a snapshot, not a substitute for the
   independently rerun for the shutdown change. Permanent daemon failure can
   still prevent cleanup.
 
+## Static release preflight
+
+- The local release check passed on Python 3.12.16 and 3.13.7: 664 ordinary
+  tests on each, plus separate opt-in Docker validation on the host.
+- Both interpreters built and installed the wheel and source distribution.
+  The installed CLI found a synthetic filename, generated JSON and HTML,
+  and read SQLite history without running external scanners. The verifier
+  also rejected an archive missing its report template.
+- A separate local check ran actual Bandit 1.9.4 on one Python fixture and
+  confirmed its finding appeared in the installed CLI's report. This
+  does not certify Semgrep, OSV-Scanner, or Trivy.
+- CI now calls the same distribution verifier on both Python versions.
+  This branch has not been pushed, so these are local results, not
+  a successful GitHub Actions run or a published release.
+
 ## Next step
 
 The shutdown fix is integrated in PR #27. The architecture sequences the

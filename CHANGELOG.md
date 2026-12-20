@@ -17,6 +17,8 @@ Version `0.1.0` is reserved for the completed milestone 1 static preview describ
 
 - Report unrepresentable filesystem names without breaking UTF-8 reports; skip optional external tools when detection cannot inspect those paths.
 
+- Verify both release archives with isolated installs, packaged asset checks, and an offline CLI smoke test on the CI Python matrix.
+
 ### Added
 
 - Local scan history listing and explicit age-based pruning. Prune deletes old
