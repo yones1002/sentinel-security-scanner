@@ -272,7 +272,7 @@ class _Row:
     rule_pack_version: str | None
     tool_version: str | None
     duration_ms: int
-    status: Literal["executed", "failed"]
+    status: Literal["executed", "skipped", "failed"]
     reason: str | None
     findings: list[Finding]
 
@@ -531,10 +531,17 @@ def _normalize(
         if cleaned:
             limitations.append(cleaned)
     skips = [_plugin_skip(scanner, skip) for skip in result.skips]
+    failed = next((skip for skip in skips if skip.failed), None)
+    status: Literal["executed", "skipped", "failed"] = "executed"
+    reason = None
+    if failed is not None:
+        status, reason = "failed", failed.reason
+    elif skips and not result.findings and not result.requests:
+        status, reason = "skipped", skips[0].reason
     return _Outcome(
-        status="executed",
+        status=status,
         duration_ms=duration_ms,
-        reason=None,
+        reason=reason,
         findings=findings,
         skips=skips,
         limitations=limitations,
@@ -675,7 +682,7 @@ def _failed(
 
 @dataclass(frozen=True)
 class _Outcome:
-    status: Literal["executed", "failed"]
+    status: Literal["executed", "skipped", "failed"]
     duration_ms: int
     reason: str | None
     findings: list[Finding]

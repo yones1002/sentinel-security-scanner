@@ -140,6 +140,9 @@ def scan_command(
     fail_on: Annotated[str, typer.Option("--fail-on")] = "none",
     strict_tools: Annotated[bool, typer.Option("--strict-tools")] = False,
     config: Annotated[Path | None, typer.Option("--config")] = None,
+    semgrep_config: Annotated[
+        Path | None, typer.Option("--semgrep-config", help="Operator-owned local rules file."),
+    ] = None,
     history: Annotated[bool, typer.Option("--history")] = False,
     compare: Annotated[str | None, typer.Option("--compare")] = None,
     authorized: Annotated[bool, typer.Option("--authorized")] = False,
@@ -158,6 +161,7 @@ def scan_command(
             fail_on=fail_on,
             strict_tools=strict_tools,
             config=config,
+            semgrep_config=semgrep_config,
             history=history,
             compare=compare,
             authorized=authorized,
@@ -299,6 +303,21 @@ def _plugins() -> int:
     return int(ExitCode.SUCCESS)
 
 
+def _local_semgrep_rules(config: Path | None, target: Path | None) -> Path | None:
+    if config is None:
+        return None
+    try:
+        rules = config.resolve()
+        regular = rules.is_file() and os.access(rules, os.R_OK)
+    except (OSError, RuntimeError) as exc:
+        raise UsageError("--semgrep-config requires a readable local rules file") from exc
+    if not regular:
+        raise UsageError("--semgrep-config requires a readable local rules file")
+    if target is not None and rules.is_relative_to(target):
+        raise UsageError("--semgrep-config must be a local rules file outside the scan target")
+    return rules
+
+
 def _scan(
     path: Path | None,
     *,
@@ -311,6 +330,7 @@ def _scan(
     fail_on: str,
     strict_tools: bool,
     config: Path | None,
+    semgrep_config: Path | None,
     history: bool,
     compare: str | None,
     authorized: bool,
@@ -337,9 +357,11 @@ def _scan(
         path = path.resolve()
         if not is_utf8_path(str(path)):
             raise UsageError(UTF8_ROOT_ERROR)
+    rule_file = _local_semgrep_rules(semgrep_config, path)
     loaded = load_scan_config(
         config,
         target=path,
+        semgrep_config=rule_file,
         attested=authorized,
         fail_on=fail_on,
         strict_tools=strict_tools,

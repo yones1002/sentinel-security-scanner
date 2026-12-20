@@ -683,6 +683,8 @@ def test_tool_env_cwd_and_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     script = _install_fake(tmp_path, help_text=_HELP_READY, stdout=_document([_result()]), code=1)
     _use_fake(monkeypatch, script)
     monkeypatch.setenv("SEMGREP_SENTINEL_SECRET", "should-not-leak")
+    monkeypatch.setenv("SEMGREP_ENABLE_VERSION_CHECK", "1")
+    monkeypatch.setenv("SEMGREP_SEND_METRICS", "on")
     monkeypatch.setenv("LANG", "C")
     report = _run(_context(tmp_path, config=FIXTURE, target=root))
     assert report.findings
@@ -693,6 +695,8 @@ def test_tool_env_cwd_and_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert env["HOME"] == str(tmp_path / "work")
     assert env.get("LANG") == "C"
     assert "SEMGREP_SENTINEL_SECRET" not in env
+    assert env["SEMGREP_ENABLE_VERSION_CHECK"] == "0"
+    assert env["SEMGREP_SEND_METRICS"] == "off"
     argv = row["argv"]
     assert isinstance(argv, list)
     assert "--metrics=off" in argv

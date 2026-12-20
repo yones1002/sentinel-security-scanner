@@ -19,6 +19,9 @@ Version `0.1.0` is reserved for the completed milestone 1 static preview describ
 
 - Verify both release archives with isolated installs, packaged asset checks, and an offline CLI smoke test on the CI Python matrix.
 
+- Report failures and skips from static scanner adapters instead of labeling every attempted scan as successful.
+- Expose the documented opt-in `--semgrep-config` flag for an operator-owned local rules file outside the scan target. Disable Semgrep network version checks and telemetry on both probe and scan.
+
 ### Added
 
 - Local scan history listing and explicit age-based pruning. Prune deletes old

@@ -413,7 +413,11 @@ def _spawn(argv: list[str], ctx: ScanContext, *, timeout: int) -> subprocess.Com
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=ctx.work_dir,
-        env=tool_env(ctx),
+        env={
+            **tool_env(ctx),
+            "SEMGREP_ENABLE_VERSION_CHECK": "0",
+            "SEMGREP_SEND_METRICS": "off",
+        },
         start_new_session=True,
     )
     remember_group(process.pid)

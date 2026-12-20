@@ -30,7 +30,7 @@ python -m pip install -e ".[dev]"
 python -m pip install ".[html]"
 ```
 
-Semgrep, OSV-Scanner, Trivy, and Bandit are optional **external binaries**, not Python dependencies of Sentinel. Semgrep also needs a local ruleset. An unavailable or skipped tool reduces actual scan coverage; inspect each report's executed scanners, skipped scanners, and limitations. `--strict-tools` makes selected tool failures affect the exit code. The built-in surface scanner still works without those binaries.
+Semgrep, OSV-Scanner, Trivy, and Bandit are optional **external binaries**, not Python dependencies of Sentinel. Semgrep also needs a local ruleset. Supply your own file outside the target with `sentinel scan PATH --semgrep-config /path/to/local-rules.yml`. Rules are not enabled automatically. An unavailable or skipped tool reduces actual scan coverage; inspect each report's executed scanners, skipped scanners, and limitations. `--strict-tools` makes selected tool failures affect the exit code. The built-in surface scanner still works without those binaries.
 
 ## Design support matrix
 

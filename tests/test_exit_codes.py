@@ -12,7 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from sentinel.cli import _nested_unreadable, app, parse_scan_url
-from sentinel.config import DetectLimits
+from sentinel.config import DetectLimits, load_scan_config
 from sentinel.detect import Detection
 from sentinel.errors import AuthorizationError, UsageError
 from sentinel.fs import open_confined_directory
@@ -127,6 +127,53 @@ def test_cli_refuses_a_target_path_with_unsupported_utf8(
     assert "target path is not valid UTF-8" in result.stderr
     assert isinstance(result.exception, SystemExit)
     assert not (tmp_path / "history").exists()
+
+
+def test_scan_accepts_an_explicit_local_semgrep_rules_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "fixture"
+    root.mkdir()
+    rules = tmp_path / "rules.yml"
+    rules.write_text("rules: []\n", encoding="utf-8")
+    seen: list[Path | None] = []
+    original = load_scan_config
+
+    def capture(*args, **kwargs):
+        loaded = original(*args, **kwargs)
+        seen.append(loaded.config.semgrep_config)
+        return loaded
+
+    monkeypatch.setattr("sentinel.cli.load_scan_config", capture)
+    monkeypatch.setattr("sentinel.cli.builtin_scanners", lambda: (SurfaceScanner(),))
+    _block_network(monkeypatch)
+    result = runner.invoke(app, ["scan", str(root), "--semgrep-config", str(rules)])
+    assert result.exit_code == 0, result.stderr
+    assert seen == [rules]
+
+
+@pytest.mark.parametrize("location", ["missing", "in-target", "alias-into-target", "directory"])
+def test_scan_refuses_untrusted_or_unusable_semgrep_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, location: str,
+) -> None:
+    root = tmp_path / "fixture"
+    root.mkdir()
+    local = root / "rules.yml"
+    local.write_text("rules: []\n", encoding="utf-8")
+    candidate = tmp_path / "rules.yml"
+    if location == "in-target":
+        candidate = local
+    elif location == "alias-into-target":
+        candidate.symlink_to(local)
+    elif location == "directory":
+        candidate.mkdir()
+    _block_scan(monkeypatch)
+    _block_network(monkeypatch)
+    result = runner.invoke(app, ["scan", str(root), "--semgrep-config", str(candidate)])
+    assert result.exit_code == 1
+    expected = ("outside the scan target" if location in {"in-target", "alias-into-target"}
+                else "local rules file")
+    assert expected in result.stderr
 
 
 def test_dynamic_without_authorization_exits_4(

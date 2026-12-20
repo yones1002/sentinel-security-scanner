@@ -52,7 +52,15 @@ Updated 2026-12-20. This is a snapshot, not a substitute for the
   also rejected an archive missing its report template.
 - A separate local check ran actual Bandit 1.9.4 on one Python fixture and
   confirmed its finding appeared in the installed CLI's report. This
-  does not certify Semgrep, OSV-Scanner, or Trivy.
+  does not certify OSV-Scanner or Trivy.
+- A freshly installed wheel ran Semgrep 1.189.0 with a local rules file
+  against a synthetic Python marker inside a network-isolated namespace.
+  The offline run recorded the fixture finding. Semgrep version checking and
+  telemetry are disabled by the adapter; tool errors and skips now retain
+  their actual status in the invocation row.
+- The same installed CLI correctly refused installed Trivy 0.77.0: this
+  project's validated version remains 0.76.2. An actual Trivy run at that pin
+  and an OSV dependency audit with a working database are still unverified.
 - CI now calls the same distribution verifier on both Python versions.
   This branch has not been pushed, so these are local results, not
   a successful GitHub Actions run or a published release.
