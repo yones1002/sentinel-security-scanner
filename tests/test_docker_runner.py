@@ -60,6 +60,9 @@ class FakeNetwork:
         self.removed = False
         self.attrs: dict[str, object] = {}
 
+    def reload(self) -> None:
+        pass
+
     def remove(self) -> None:
         self.calls.append("remove")
         if self.remove_error:
@@ -90,7 +93,12 @@ class FakeClient:
 
     def _create_network(self, name: str, **kwargs: object) -> FakeNetwork:
         self.network_args = (name, kwargs)
-        self.network.attrs = {"Labels": kwargs["labels"]}
+        self.network.attrs = {
+            "Labels": kwargs["labels"],
+            "Driver": kwargs["driver"],
+            "Internal": kwargs["internal"],
+            "Options": kwargs["options"],
+        }
         return self.network
 
     def _create_container(self, image: str, **kwargs: object) -> FakeContainer:
@@ -117,6 +125,28 @@ class FakeNotFound(Exception):
 
 class FakeConflict(Exception):
     response = SimpleNamespace(status_code=409)
+
+
+@pytest.mark.parametrize(
+    ("field", "reported"),
+    [("Driver", "host"), ("Internal", False), ("Options", None), ("Options", {})],
+)
+def test_runner_refuses_unverified_network_policy(
+    tmp_path: Path, field: str, reported: object, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = FakeClient()
+    create = client.networks.create
+
+    def changed_network(name: str, **kwargs: object) -> FakeNetwork:
+        network = create(name, **kwargs)
+        network.attrs[field] = reported
+        return network
+
+    monkeypatch.setattr(client.networks, "create", changed_network)
+    with pytest.raises(ScanFailure, match="did not apply"):
+        _runner(client).run(_spec(tmp_path))
+    assert client.container_args is None
+    assert client.network.removed
 
 
 def _spec(tmp_path: Path, *, timeout_s: int = 2):

@@ -504,6 +504,8 @@ class DockerRunner:
                 raise
             handle._attach_network(network)
             self._check_timeout(handle)
+            _verify_network_policy(network)
+            self._check_timeout(handle)
             mount = spec.mounts[0]
             try:
                 container = client.containers.create(
@@ -630,6 +632,24 @@ def _check_engine(client: Any) -> None:
     floor = tuple(int(part) for part in MINIMUM_ENGINE_VERSION.split("."))
     if parts < floor:
         raise ScanFailure(f"Docker Engine {MINIMUM_ENGINE_VERSION} or newer is required")
+
+
+def _verify_network_policy(network: Any) -> None:
+    """Refuse to start a container if the daemon cannot verify isolation."""
+    try:
+        network.reload()
+        attrs = network.attrs
+        options = attrs.get("Options")
+        isolated = (
+            attrs.get("Driver") == "bridge"
+            and attrs.get("Internal") is True
+            and isinstance(options, dict)
+            and all(options.get(key) == value for key, value in _GATEWAY_OPTIONS.items())
+        )
+    except Exception as exc:
+        raise ScanFailure("cannot verify Docker sandbox network isolation") from exc
+    if not isolated:
+        raise ScanFailure("Docker did not apply the required sandbox network isolation")
 
 
 def _validate_spec(spec: ContainerSpec) -> None:
