@@ -394,6 +394,9 @@ def _scan(
     renderer = _select_renderer(report_format)
     if path is None:
         raise UsageError("a path or --url is required")
+    # Resolve the baseline before starting any scanners or creating history.
+    # Keep this snapshot even if another process prunes it during the scan.
+    baseline = open_history(create=False).load(compare) if compare is not None else None
     history_store = open_history() if history else None
     with tempfile.TemporaryDirectory(prefix="sentinel-work-") as work:
         context = ScanContext(
@@ -416,8 +419,7 @@ def _scan(
             store=history_store,
             extra_limitations=loaded.limitations,
         )
-        if compare is not None:
-            baseline = open_history(create=False).load(compare)
+        if baseline is not None:
             report = _with_comparison(baseline, report)
         _write_report(renderer.render(report), output)
     if _nested_unreadable(report.limitations):

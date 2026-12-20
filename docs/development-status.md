@@ -79,6 +79,9 @@ Updated 2026-12-20. This is a snapshot, not a substitute for the
   changes, and resolved finding summaries. The wheel and sdist smoke check
   removes a synthetic finding and verifies it is rendered as resolved by
   the installed CLI.
+- A new scan validates its comparison baseline before starting scanners
+  or saving history. A missing baseline does not create a database, and
+  pruning during an active scan does not invalidate its loaded baseline.
 
 ## Next step
 

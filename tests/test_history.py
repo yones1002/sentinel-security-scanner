@@ -18,6 +18,7 @@ from threading import Event, current_thread
 import pytest
 from typer.testing import CliRunner
 
+from sentinel import cli
 from sentinel.cli import app
 from sentinel.config import (
     Authorization,
@@ -1207,15 +1208,70 @@ def test_cli_compare_json_markdown_and_missing_baseline(
     assert "unknown scan_id: absent" in missing.stderr
 
 
-def test_missing_compare_id_does_not_create_history(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("save_history", [False, True])
+@pytest.mark.parametrize("existing_history", [False, True])
+def test_missing_compare_id_stops_before_running_or_saving_a_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, save_history: bool,
+    existing_history: bool,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    path = default_history_path()
+    before = None
+    if existing_history:
+        open_history().save(_report(_finding()), _config())
+        before = path.read_bytes()
+
+    target = tmp_path / "tree"
+    target.mkdir()
+    output = tmp_path / "comparison.html"
+    output.write_text("existing report", encoding="utf-8")
+    scanned = False
+    original = cli.run_scan
+
+    def track(*args, **kwargs):
+        nonlocal scanned
+        scanned = True
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "run_scan", track)
+    flags = ["--history"] if save_history else []
+    result = runner.invoke(
+        app, ["scan", "--compare", "missing", "--format", "html", "--output",
+              str(output), *flags, str(target)]
+    )
+    assert result.exit_code == 1
+    assert "unknown scan_id: missing" in result.stderr
+    assert not scanned
+    assert (path.read_bytes() if path.exists() else None) == before
+    assert output.read_text(encoding="utf-8") == "existing report"
+
+
+def test_scan_compare_keeps_the_validated_baseline_if_history_is_pruned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     target = tmp_path / "tree"
     target.mkdir()
-    result = runner.invoke(app, ["scan", "--compare", "missing", str(target)])
-    assert result.exit_code == 1
-    assert not (tmp_path / "xdg" / "sentinel" / "history.db").exists()
+    baseline = _report(_finding())
+    store = open_history()
+    store.save(baseline, _config())
+
+    def prune_then_scan(*args, **kwargs):
+        assert store.prune(1, now=baseline.started_at + timedelta(days=2)) == 1
+        return run_scan(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "run_scan", prune_then_scan)
+    result = runner.invoke(app, [
+        "scan", "--history", "--compare", baseline.scan_id, "--format", "json", str(target),
+    ])
+    assert result.exit_code == 0, result.stderr
+    report = ScanReport.model_validate_json(result.stdout)
+    assert report.comparison is not None
+    assert report.comparison.baseline_scan_id == baseline.scan_id
+    assert report.comparison.resolved == [baseline.findings[0].fingerprint]
+    assert store.load(report.scan_id).scan_id == report.scan_id
+    with pytest.raises(UsageError, match="unknown scan_id"):
+        store.load(baseline.scan_id)
 
 
 def test_cli_compare_formats_threshold_and_history_errors(
@@ -1273,10 +1329,17 @@ def test_cli_compare_read_failure_exits_2(
         del self, scan_id
         raise ScanFailure("history database cannot be read")
 
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+
+    def must_not_scan(*_args, **_kwargs):
+        pytest.fail("scan ran before verifying that the baseline could be read")
+
+    monkeypatch.setattr(cli, "run_scan", must_not_scan)
     monkeypatch.setattr(HistoryStore, "load", unreadable)
-    result = runner.invoke(app, ["scan", "--compare", "baseline", str(target)])
+    result = runner.invoke(app, ["scan", "--compare", "baseline", "--history", str(target)])
     assert result.exit_code == 2
     assert "history database cannot be read" in result.stderr
+    assert not default_history_path().exists()
 
 
 @pytest.mark.parametrize("format_id", ["json", "markdown", "html"])
