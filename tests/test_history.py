@@ -8,7 +8,7 @@ import os
 import sqlite3
 import stat
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -722,11 +722,63 @@ def test_cli_history_round_trip_and_refuses_compare_html_and_maintenance(
     assert html.exit_code == 1
     assert "html format is not in this build (milestone 3)" in html.stderr
     listed = runner.invoke(app, ["history", "list"])
-    assert listed.exit_code == 1
-    assert "history maintenance is not in this build (milestone 6)" in listed.stderr
+    assert listed.exit_code == 0
+    assert scan_id in listed.stdout
     pruned = runner.invoke(app, ["history", "prune", "--older-than", "30"])
-    assert pruned.exit_code == 1
-    assert "history maintenance is not in this build (milestone 6)" in pruned.stderr
+    assert pruned.exit_code == 0
+    assert pruned.stdout == "Pruned 0 scan(s).\n"
+
+
+def test_history_prune_uses_absolute_cutoff_and_cascades(tmp_path: Path) -> None:
+    store = HistoryStore(tmp_path / "sentinel" / "history.db")
+    cutoff = datetime(2026, 11, 18, 12, tzinfo=UTC)
+    offset = timezone(timedelta(hours=3))
+    scans = [_report(_finding()) for _ in range(3)]
+    values = [cutoff - timedelta(microseconds=1), cutoff, cutoff + timedelta(microseconds=1)]
+    for scan, when in zip(scans, values, strict=True):
+        stamp = when.astimezone(offset)
+        store.save(scan.model_copy(update={"started_at": stamp, "finished_at": stamp}), _config())
+    assert [row.scan_id for row in store.list_scans()] == [s.scan_id for s in reversed(scans)]
+    assert [row.finding_count for row in store.list_scans()] == [1, 1, 1]
+    assert store.prune(1, now=cutoff + timedelta(days=1)) == 1
+    with pytest.raises(UsageError, match="unknown scan_id"):
+        store.load(scans[0].scan_id)
+    conn = store.connect()
+    try:
+        assert {
+            row["scan_id"] for row in conn.execute("SELECT scan_id FROM findings")
+        } == {scan.scan_id for scan in scans[1:]}
+    finally:
+        conn.close()
+
+
+def test_prune_rolls_back_if_a_stored_timestamp_is_invalid(tmp_path: Path) -> None:
+    store = HistoryStore(tmp_path / "sentinel" / "history.db")
+    scans = [_report(_finding()) for _ in range(2)]
+    for scan in scans:
+        store.save(scan, _config())
+    conn = store.connect()
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE scans SET started_at = 'invalid' WHERE scan_id = ?", (scans[1].scan_id,)
+            )
+    finally:
+        conn.close()
+    with pytest.raises(ScanFailure, match="could not be pruned"):
+        store.prune(1, now=scans[0].started_at + timedelta(days=2))
+    assert store.load(scans[0].scan_id)
+
+
+def test_prune_missing_history_does_not_create_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    xdg = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg))
+    result = runner.invoke(app, ["history", "prune", "--older-than", "30"])
+    assert result.exit_code == 0
+    assert result.stdout == "Pruned 0 scan(s).\n"
+    assert not xdg.exists()
 
 
 def test_history_off_does_not_create_a_database(

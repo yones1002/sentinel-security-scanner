@@ -11,7 +11,8 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
@@ -115,6 +116,19 @@ _CONFIG_KEYS = (
 )
 
 
+@dataclass(frozen=True)
+class ScanSummary:
+    scan_id: str
+    started_at: datetime
+    target: str
+    finding_count: int
+
+
+def _stored_time(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
 def default_history_path() -> Path:
     """Return ``$XDG_DATA_HOME/sentinel/history.db`` or the home fallback.
 
@@ -213,6 +227,64 @@ class HistoryStore:
         finally:
             conn.close()
         return _report_from_row(row, findings)
+
+    def list_scans(self) -> list[ScanSummary]:
+        """Read metadata only. A missing history is an empty history."""
+        if not self.path.exists():
+            return []
+        conn = _open_readonly(self.path)
+        try:
+            rows = conn.execute(
+                """
+                SELECT scan_id, started_at, target,
+                  (SELECT count(*) FROM findings WHERE findings.scan_id = scans.scan_id) AS n
+                FROM scans
+                """
+            )
+            summaries = [
+                ScanSummary(row["scan_id"], _stored_time(row["started_at"]), row["target"], row["n"])
+                for row in rows
+            ]
+        except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
+            raise ScanFailure("history database cannot be read") from exc
+        finally:
+            conn.close()
+        summaries.sort(key=lambda item: item.scan_id)
+        summaries.sort(key=lambda item: item.started_at, reverse=True)
+        return summaries
+
+    def prune(self, older_than_days: int, *, now: datetime | None = None) -> int:
+        """Delete scans strictly older than the cutoff, in one writer transaction."""
+        if type(older_than_days) is not int or older_than_days < 1:
+            raise UsageError("--older-than must be a positive number of days")
+        try:
+            cutoff = (now if now is not None else datetime.now(UTC)) - timedelta(
+                days=older_than_days
+            )
+        except OverflowError as exc:
+            raise UsageError("--older-than is outside the supported date range") from exc
+        if not self.path.exists():
+            return 0
+        conn = self.connect()
+        try:
+            # A writer lock prevents a concurrent scan save from being lost. Replacing
+            # a snapshot of the database here could discard commits to the old file.
+            conn.execute("PRAGMA secure_delete=ON")
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                stale = [
+                    (row["scan_id"],)
+                    for row in conn.execute("SELECT scan_id, started_at FROM scans")
+                    if _stored_time(row["started_at"]) < cutoff
+                ]
+                conn.executemany("DELETE FROM scans WHERE scan_id = ?", stale)
+        except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
+            raise ScanFailure("history database could not be pruned") from exc
+        finally:
+            conn.close()
+        if stale:
+            _fsync_file(self.path)
+        return len(stale)
 
     def _prepare(self) -> None:
         if self.path.exists() or self._create:
