@@ -12,8 +12,11 @@ Sentinel is a local defensive security scanner for project trees the operator ow
 - `sentinel report --scan-id ID` loads a stored report. `--compare OTHER_ID`, `--format json`, and `--output PATH` are supported.
 - `sentinel history list` prints stored scan IDs, UTC start times, targets, and finding counts.
 - `sentinel history prune --older-than DAYS` permanently deletes stored scans (and their findings) strictly older than the requested age. It does not modify scanned projects.
+- Add `--dry-run` to see how many scans would be deleted without modifying the history database.
 
 `--dynamic`, `--all`, and `--url` do not perform a scan in this build. Install `sentinel[html]` to use `--format html` with `scan` or `report`. HTML reports escape report text and work offline without external assets. The [example HTML report](docs/examples/monorepo-report.html) comes from an actual synthetic fixture scan.
+
+Reports written with `--output` are saved as private files. An existing report is replaced only after the new report has been written successfully. Symlinks, directories, and the history database are refused as output destinations.
 
 ## Install and optional tools
 

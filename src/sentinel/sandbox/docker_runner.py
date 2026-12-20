@@ -11,6 +11,7 @@ import time
 import tomllib
 from collections.abc import Callable
 from datetime import UTC, datetime
+from enum import Enum, auto
 from importlib.resources import files
 from pathlib import Path
 from queue import Empty, Full, Queue
@@ -93,6 +94,8 @@ class DockerLifecycleHandle:
         self._owner_pid = str(os.getpid())
         self._ignore_container_name = False
         self._ignore_network_name = False
+        self._uncertain_container_create = False
+        self._uncertain_network_create = False
         self._timed_out = False
         self._status: CleanupStatus = "running"
         self._errors: tuple[str, ...] = ()
@@ -134,16 +137,24 @@ class DockerLifecycleHandle:
         self._supervisor.wake()
 
     def _attach_network(self, network: Any) -> None:
+        network_id = _model_id(network)
+        if network_id is None:
+            raise ScanFailure("Docker network create response is invalid")
         with self._lock:
             self._network = network
-            self._network_id = getattr(network, "id", None)
+            self._network_id = network_id
+            self._uncertain_network_create = False
             self._reactivate_after_late_resource()
         self._supervisor.wake()
 
     def _attach_container(self, container: Any) -> None:
+        container_id = _model_id(container)
+        if container_id is None:
+            raise ScanFailure("Docker container create response is invalid")
         with self._lock:
             self._container = container
-            self._container_id = getattr(container, "id", None)
+            self._container_id = container_id
+            self._uncertain_container_create = False
             self._reactivate_after_late_resource()
         self._supervisor.wake()
 
@@ -195,7 +206,10 @@ class DockerLifecycleHandle:
                 self._lock.wait(remaining)
             if self._status != "cleaned":
                 raise ScanFailure(
-                    f"sandbox cleanup {self._status}: {self.scan_id}: " + "; ".join(self._errors)
+                    f"sandbox cleanup {self._status}: {self.scan_id}: "
+                    f"container={self.container_name} id={self._container_id}; "
+                    f"network={self.network_name} id={self._network_id}; "
+                    + "; ".join(self._errors)
                 )
 
 
@@ -208,7 +222,8 @@ class CleanupSupervisor:
         self._cv = threading.Condition()
         self._handles: dict[str, DockerLifecycleHandle] = {}
         self._queue: Queue[DockerLifecycleHandle] = Queue(maxsize=MAX_PENDING)
-        self._closed = False
+        self._closed = threading.Event()
+        self._final_work_queued = threading.Event()
         self._initial_delay = initial_delay
         self._max_delay = max_delay
         self._max_attempts = attempts
@@ -223,7 +238,7 @@ class CleanupSupervisor:
 
     def register(self, handle: DockerLifecycleHandle) -> None:
         with self._cv:
-            if self._closed or len(self._handles) >= MAX_PENDING or any(
+            if self._closed.is_set() or len(self._handles) >= MAX_PENDING or any(
                 h.cleanup_status == "unconfirmed" for h in self._handles.values()
             ):
                 raise ScanFailure("sandbox cleanup capacity exhausted or unresolved")
@@ -239,13 +254,15 @@ class CleanupSupervisor:
     def _schedule(self) -> None:
         while True:
             with self._cv:
-                if self._closed:
+                if self._closed.is_set():
                     return
                 handles = tuple(self._handles.values())
             now = time.monotonic()
             next_due: float | None = None
             for handle in handles:
                 with handle._lock:
+                    if self._closed.is_set():
+                        return
                     if handle._status == "running" and now >= handle._deadline:
                         handle._timed_out = True
                         handle._status = "cleanup_pending"
@@ -284,9 +301,10 @@ class CleanupSupervisor:
             try:
                 handle = self._queue.get(timeout=0.1)
             except Empty:
-                with self._cv:
-                    if self._closed:
-                        return
+                # A timed-out get can race with the final enqueue. Once the
+                # shutdown producer is done, check the queue again before exiting.
+                if self._final_work_queued.is_set() and self._queue.empty():
+                    return
                 continue
             try:
                 self._attempt(handle)
@@ -308,59 +326,52 @@ class CleanupSupervisor:
             client = handle._client
             container = handle._container
             network = handle._network
+            original_container = container
+            original_network = network
             creating = handle._creating
             ignore_container = handle._ignore_container_name
             ignore_network = handle._ignore_network_name
+            uncertain_container = handle._uncertain_container_create
+            uncertain_network = handle._uncertain_network_create
         errors: list[str] = []
-        container_absent = client is None and container is None and not creating
-        network_absent = client is None and network is None and not creating
-        if client is not None:
-            if ignore_container:
-                container_absent = True
-            else:
-                container, container_absent = _locate(
-                    client.containers, handle.container_name, container,
-                    handle.scan_id, handle._owner_pid, errors,
-                )
-            if ignore_network:
-                network_absent = True
-            else:
-                network, network_absent = _locate(
-                    client.networks, handle.network_name, network,
-                    handle.scan_id, handle._owner_pid, errors,
-                )
-        if container is not None:
-            try:
-                container.reload()
-                if container.status == "running":
-                    container.kill()
-            except Exception as exc:  # noqa: BLE001 - attempt forced removal regardless
-                errors.append(f"container kill/inspect failed: {exc}")
-            try:
-                container.remove(force=True)
-            except Exception as exc:  # noqa: BLE001 - network cleanup must still run
-                errors.append(f"container removal failed: {exc}")
-            else:
-                container_absent = True
-        if network is not None:
-            try:
-                network.remove()
-            except Exception as exc:  # noqa: BLE001 - retain resource for retry
-                errors.append(f"network removal failed: {exc}")
-            else:
-                network_absent = True
+        container, container_state = _cleanup_resource(
+            client.containers if client is not None else None,
+            handle.container_name, container, handle.scan_id, handle._owner_pid, errors,
+            creating=creating, uncertain_create=uncertain_container,
+            rejected=ignore_container, is_container=True,
+        )
+        network, network_state = _cleanup_resource(
+            client.networks if client is not None else None,
+            handle.network_name, network, handle.scan_id, handle._owner_pid, errors,
+            creating=creating, uncertain_create=uncertain_network,
+            rejected=ignore_network, is_container=False,
+        )
         with handle._lock:
             handle._attempts += 1
             handle._errors = tuple(dict.fromkeys((*handle._errors, *errors)))
-            if container is not None and getattr(container, "id", None) is not None:
-                handle._container_id = container.id
-            if network is not None and getattr(network, "id", None) is not None:
-                handle._network_id = network.id
-            if container_absent:
-                handle._container = None
-            if network_absent:
-                handle._network = None
-            if container_absent and network_absent and not handle._creating:
+            # Do not publish a result for a startup snapshot that has since changed.
+            if (handle._container is not original_container or
+                    handle._uncertain_container_create != uncertain_container):
+                container_state = _ResourceState.UNKNOWN
+            else:
+                handle._container_id = _model_id(container) or handle._container_id
+                handle._container = (
+                    None if container_state is _ResourceState.CONFIRMED_ABSENT else container
+                )
+                if container_state is _ResourceState.CONFIRMED_ABSENT:
+                    handle._uncertain_container_create = False
+            if (handle._network is not original_network or
+                    handle._uncertain_network_create != uncertain_network):
+                network_state = _ResourceState.UNKNOWN
+            else:
+                handle._network_id = _model_id(network) or handle._network_id
+                handle._network = (
+                    None if network_state is _ResourceState.CONFIRMED_ABSENT else network
+                )
+                if network_state is _ResourceState.CONFIRMED_ABSENT:
+                    handle._uncertain_network_create = False
+            if (container_state is network_state is _ResourceState.CONFIRMED_ABSENT
+                    and not creating and not handle._creating):
                 handle._status = "cleaned"
             elif (handle._status == "unconfirmed" or
                   handle._attempts >= self._max_attempts or
@@ -380,21 +391,26 @@ class CleanupSupervisor:
 
     def shutdown(self, wait_s: float = STOP_WAIT_S) -> tuple[str, ...]:
         with self._cv:
-            self._closed = True
+            initiate_shutdown = not self._closed.is_set()
+            self._closed.set()
             handles = tuple(self._handles.values())
             self._cv.notify_all()
-        for handle in handles:
-            with handle._lock:
-                if handle._status in ("running", "unconfirmed"):
-                    handle._status = "cleanup_pending"
-                    handle._attempts = 0
-                    handle._cleanup_started = time.monotonic()
-                if not handle._inflight and handle._status == "cleanup_pending":
-                    handle._inflight = True
-                    try:
-                        self._queue.put_nowait(handle)
-                    except Full:
-                        handle._inflight = False
+        if initiate_shutdown:
+            try:
+                for handle in handles:
+                    with handle._lock:
+                        if handle._status in ("running", "unconfirmed"):
+                            handle._status = "cleanup_pending"
+                            handle._attempts = 0
+                            handle._cleanup_started = time.monotonic()
+                        if not handle._inflight and handle._status == "cleanup_pending":
+                            handle._inflight = True
+                            try:
+                                self._queue.put_nowait(handle)
+                            except Full:
+                                handle._inflight = False
+            finally:
+                self._final_work_queued.set()
         until = time.monotonic() + wait_s
         while time.monotonic() < until:
             with self._cv:
@@ -408,40 +424,95 @@ class CleanupSupervisor:
                     handle._status = "unconfirmed"
                     handle._lock.notify_all()
                     unresolved.append(
-                        f"{handle.scan_id} container={handle._container_id} "
-                        f"network={handle._network_id} errors={handle._errors}"
+                        f"{handle.scan_id} container={handle.container_name} id={handle._container_id} "
+                        f"network={handle.network_name} id={handle._network_id} errors={handle._errors}"
                     )
         return tuple(unresolved)
 
 
+class _ResourceState(Enum):
+    FOUND = auto()
+    NOT_FOUND = auto()  # A single, valid daemon 404; not yet a conclusion.
+    CONFIRMED_ABSENT = auto()
+    UNKNOWN = auto()
+
+
+def _model_id(resource: Any) -> str | None:
+    if not isinstance(getattr(resource, "attrs", None), dict):
+        return None
+    value = getattr(resource, "id", None)
+    return value if isinstance(value, str) and value else None
+
+
 def _locate(collection: Any, name: str, known: Any | None, scan_id: str, owner_pid: str,
-            errors: list[str]) -> tuple[Any | None, bool]:
-    """Reconcile by deterministic name; never remove a foreign resource."""
-    get = getattr(collection, "get", None)
-    if get is None:
-        return known, known is None
+            errors: list[str]) -> tuple[_ResourceState, Any | None]:
+    """Look up a known resource by immutable ID, otherwise by deterministic name."""
+    known_id = _model_id(known)
+    if known is not None and known_id is None:
+        errors.append(f"resource identifier invalid: {name}")
+        return _ResourceState.UNKNOWN, None
     try:
-        found = get(name)
-    except Exception as exc:  # noqa: BLE001 - an uncertain response cannot prove absence
+        found = collection.get(known_id or name)
+    except Exception as exc:  # noqa: BLE001 - only a daemon 404 is a negative observation
         if _is_missing(exc):
-            return None, True
-        errors.append(f"resource lookup failed: {exc}")
-        return known, False
+            return _ResourceState.NOT_FOUND, None
+        errors.append(f"resource lookup failed: {name}: {type(exc).__name__}: {exc}")
+        return _ResourceState.UNKNOWN, None
     attrs = getattr(found, "attrs", None)
-    if not isinstance(attrs, dict):
+    found_id = _model_id(found)
+    if found_id is None or (known_id is not None and known_id != found_id):
         errors.append(f"resource inspection invalid: {name}")
-        return known, False
+        return _ResourceState.UNKNOWN, None
     config = attrs.get("Config") or {}
-    labels = attrs.get("Labels") or (config.get("Labels") if isinstance(config, dict) else None) or {}
+    labels = attrs.get("Labels") or (config.get("Labels") if isinstance(config, dict) else None)
     if not isinstance(labels, dict):
         errors.append(f"resource labels invalid: {name}")
-        return known, False
+        return _ResourceState.UNKNOWN, None
     if (labels.get("org.sentinel.managed") != "true" or
             labels.get("org.sentinel.scan_id") != scan_id or
             labels.get("org.sentinel.pid") != owner_pid):
         errors.append(f"resource ownership mismatch: {name}")
-        return None, False
-    return found, False
+        return _ResourceState.UNKNOWN, None
+    return _ResourceState.FOUND, found
+
+
+def _cleanup_resource(
+    collection: Any, name: str, known: Any | None, scan_id: str, owner_pid: str,
+    errors: list[str], *, creating: bool, uncertain_create: bool, rejected: bool,
+    is_container: bool,
+) -> tuple[Any | None, _ResourceState]:
+    # An explicit duplicate rejection creates nothing owned by this request.
+    if rejected:
+        return known, _ResourceState.CONFIRMED_ABSENT
+    if collection is None and known is None and not uncertain_create and not creating:
+        return None, _ResourceState.CONFIRMED_ABSENT  # Startup did not obtain a client.
+    state, resource = _locate(collection, name, known, scan_id, owner_pid, errors)
+    kind = "container" if is_container else "network"
+    if state is _ResourceState.NOT_FOUND:
+        if uncertain_create and known is None:
+            errors.append(f"{kind} creation remains unconfirmed: {name}")
+            return None, _ResourceState.UNKNOWN
+        return known, _ResourceState.CONFIRMED_ABSENT
+    if state is _ResourceState.UNKNOWN:
+        return known, state
+
+    if is_container:
+        try:
+            resource.reload()
+            if resource.status == "running":
+                resource.kill()
+        except Exception as exc:  # noqa: BLE001 - attempt forced removal regardless
+            errors.append(f"container kill/inspect failed: {exc}")
+    try:
+        resource.remove(force=True) if is_container else resource.remove()
+    except Exception as exc:  # noqa: BLE001 - still check by ID; response could have been lost
+        errors.append(f"{kind} removal failed: {name}: {exc}")
+    state, _ = _locate(collection, name, resource, scan_id, owner_pid, errors)
+    if state is _ResourceState.NOT_FOUND:
+        return resource, _ResourceState.CONFIRMED_ABSENT
+    if state is _ResourceState.FOUND:
+        errors.append(f"{kind} still present: {name}")
+    return resource, _ResourceState.UNKNOWN
 
 
 def _is_missing(exc: Exception) -> bool:
@@ -492,29 +563,34 @@ class DockerRunner:
             except Exception as exc:
                 raise ScanFailure("base image not present locally; Sentinel does not pull during a scan") from exc
             self._check_timeout(handle)
+            with handle._lock:
+                handle._uncertain_network_create = True
             try:
                 network = client.networks.create(
                     spec.network_name, driver="bridge", internal=True, labels=labels,
                     options=dict(_GATEWAY_OPTIONS), check_duplicate=True,
                 )
             except Exception as exc:
-                if _is_conflict(exc):
-                    with handle._lock:
-                        handle._ignore_network_name = True
+                with handle._lock:
+                    handle._ignore_network_name = _is_conflict(exc)
+                    handle._uncertain_network_create = not handle._ignore_network_name
                 raise
             handle._attach_network(network)
             self._check_timeout(handle)
             _verify_network_policy(network)
             self._check_timeout(handle)
             mount = spec.mounts[0]
+            docker_mount = mount_factory(target=mount.target, source=mount.source,
+                                         type="bind", read_only=True)
+            with handle._lock:
+                handle._uncertain_container_create = True
             try:
                 container = client.containers.create(
                     image,
                     name=handle.container_name,
                     command=list(spec.command),
                     network=spec.network_name,
-                    mounts=[mount_factory(target=mount.target, source=mount.source,
-                                          type="bind", read_only=True)],
+                    mounts=[docker_mount],
                     environment=dict(spec.env), labels=labels, user=spec.user,
                     working_dir=spec.working_dir, read_only=True,
                     cap_drop=list(spec.cap_drop), cap_add=[],
@@ -524,9 +600,9 @@ class DockerRunner:
                     tmpfs={"/tmp": spec.tmpfs}, detach=True, auto_remove=False,
                 )
             except Exception as exc:
-                if _is_conflict(exc):
-                    with handle._lock:
-                        handle._ignore_container_name = True
+                with handle._lock:
+                    handle._ignore_container_name = _is_conflict(exc)
+                    handle._uncertain_container_create = not handle._ignore_container_name
                 raise
             handle._attach_container(container)
             self._check_timeout(handle)

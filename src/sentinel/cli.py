@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
+import stat
 import tempfile
 import uuid
 from collections.abc import Callable
@@ -26,7 +28,7 @@ from sentinel.detect import apply_external_components, detect
 from sentinel.engine import run_scan
 from sentinel.errors import AuthorizationError, ExitCode, ScanFailure, UsageError
 from sentinel.history.compare import compare_reports, comparison_limitations
-from sentinel.history.store import open_history
+from sentinel.history.store import default_history_path, list_history, open_history, preview_prune
 from sentinel.models import Finding, ScanReport
 from sentinel.protocols import ReportRenderer, ScanContext, ScanMode
 from sentinel.registry import builtin_scanners, renderers
@@ -184,13 +186,14 @@ def history_list_command() -> None:
 @history_app.command(name="prune")
 def history_prune_command(
     older_than: Annotated[int, typer.Option("--older-than", min=1)],
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Count only; do not delete.")] = False,
 ) -> None:
     """Delete scans strictly older than the given number of days."""
-    _finish(lambda: _prune_history(older_than))
+    _finish(lambda: _prune_history(older_than, dry_run=dry_run))
 
 
 def _list_history() -> int:
-    scans = open_history(create=False).list_scans()
+    scans = list_history()
     typer.echo("scan_id\tstarted_at\ttarget\tfinding_count")
     for scan in scans:
         target = json.dumps(scan.target, ensure_ascii=False)
@@ -198,7 +201,10 @@ def _list_history() -> int:
     return 0
 
 
-def _prune_history(older_than: int) -> int:
+def _prune_history(older_than: int, *, dry_run: bool) -> int:
+    if dry_run:
+        typer.echo(f"Would prune {preview_prune(older_than)} scan(s).")
+        return 0
     count = open_history(create=False).prune(older_than)
     typer.echo(f"Pruned {count} scan(s).")
     return 0
@@ -355,11 +361,7 @@ def _scan(
         if compare is not None:
             baseline = open_history(create=False).load(compare)
             report = _with_comparison(baseline, report)
-        rendered = renderer.render(report)
-        if output is None:
-            typer.echo(rendered, nl=False)
-        else:
-            output.write_text(rendered, encoding="utf-8")
+        _write_report(renderer.render(report), output)
     if _nested_unreadable(report.limitations):
         return int(ExitCode.SCAN_FAILURE)
     if report.strict_failure:
@@ -385,12 +387,54 @@ def _show_report(
     report = history_store.load(scan_id)
     if compare is not None:
         report = _with_comparison(history_store.load(compare), report)
-    rendered = renderer.render(report)
+    _write_report(renderer.render(report), output)
+    return int(ExitCode.SUCCESS)
+
+
+def _write_report(rendered: str, output: Path | None) -> None:
     if output is None:
         typer.echo(rendered, nl=False)
-    else:
-        output.write_text(rendered, encoding="utf-8")
-    return int(ExitCode.SUCCESS)
+        return
+    temporary: Path | None = None
+    try:
+        # Keep the final component unfollowed. Use the same resolved parent for
+        # the safety checks, temporary file, and atomic replacement.
+        destination = output.parent.resolve() / output.name
+        try:
+            mode = destination.lstat().st_mode
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(mode):
+                raise ScanFailure(f"could not write report to {output}: not a regular file")
+        history = default_history_path()
+        # SQLite can use these sibling files during recovery or migration.
+        for base in (history.parent.resolve() / history.name, history.resolve()):
+            if destination.parent == base.parent and destination.name in {
+                base.name + suffix for suffix in ("", ".next", "-journal", "-wal", "-shm")
+            }:
+                raise ScanFailure(f"could not write report to {output}: reserved history database")
+        # A failed write leaves an existing report intact.
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=destination.parent,
+            prefix=".sentinel-report-", delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(rendered)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+        temporary = None
+    except OSError as exc:
+        raise ScanFailure(f"could not write report to {output}: {exc.strerror}") from exc
+    except (UnicodeError, RuntimeError) as exc:
+        raise ScanFailure(f"could not write report to {output}: {exc}") from exc
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _refuse_dynamic(url: str | None, *, authorized: bool, allow_host: list[str] | None) -> None:

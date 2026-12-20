@@ -8,10 +8,13 @@ Version `0.1.0` is reserved for the completed milestone 1 static preview describ
 
 ## [Unreleased]
 
+- Keep history listing read-only and prevent report output from replacing SQLite history sidecars.
+
 ### Added
 
 - Local scan history listing and explicit age-based pruning. Prune deletes old
   reports and their findings atomically and does not modify scanned projects.
+- Read-only preview of history pruning and private, atomic report file writes.
 - Offline HTML output for static scans and saved reports with the optional HTML extra.
 - Optional Docker lifecycle support for an internal bridge, restricted container,
   and supervised cleanup. The runner fails closed if Docker does not report
