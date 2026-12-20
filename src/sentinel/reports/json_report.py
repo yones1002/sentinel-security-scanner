@@ -18,7 +18,6 @@ class JsonReportRenderer:
         document = _selected_report(report, compare)
         return document.model_dump_json(indent=2, by_alias=True) + "\n"
 
-
 def _selected_report(report: ScanReport, compare: Comparison | None) -> ScanReport:
     if not isinstance(report, ScanReport):
         raise TypeError("report must be a ScanReport")

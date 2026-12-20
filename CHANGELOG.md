@@ -12,14 +12,15 @@ Version `0.1.0` is reserved for the completed milestone 1 static preview describ
 
 - Local scan history listing and explicit age-based pruning. Prune deletes old
   reports and their findings atomically and does not modify scanned projects.
+- Offline HTML output for static scans and saved reports with the optional HTML extra.
 - Optional Docker lifecycle support for an internal bridge, restricted container,
   and supervised cleanup. The runner fails closed if Docker does not report
   both isolated gateway modes. No ports are published.
 
 ### Coverage limits
 
-- The command-line scanner runs static checks only. URL checks, dynamic HTTP
-  scanning, and HTML through the CLI are specified, not implemented. There is
+- The command-line scanner runs static checks only. URL checks and dynamic HTTP
+  scanning are specified, not implemented. There is
   no built-in automatic exploit verification. Framework-specific coverage is
   limited to the checks listed in [the support matrix](docs/supported-tech.md).
 - The [support matrix](docs/supported-tech.md) distinguishes planned coverage

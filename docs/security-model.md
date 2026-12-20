@@ -8,6 +8,6 @@ Dynamic scanning and URL fetching are specified, not implemented. The CLI refuse
 
 Findings are observations with severity, confidence, kind, evidence, and limitations. A sensitive filename match does not read or validate a secret. External binaries may be missing, skipped, or unable to inspect a tree; the report records those gaps. Absence of a finding is not evidence that a codebase is secure. Sentinel does not provide general SQL injection, XSS, RCE, authentication, reachability, or exploitation coverage.
 
-Reports and SQLite history remain local. HTML rendering is offline, escapes untrusted report text, and has no CDN, external font, image, or JavaScript dependency. The renderer exists, but `--format html` is not yet available through the CLI. The example report contains synthetic fixture data and no credential validation.
+Reports and SQLite history remain local. HTML rendering is offline, escapes untrusted report text, and has no CDN, external font, image, or JavaScript dependency. `scan` and `report` accept `--format html` when the optional HTML extra is installed. The example report contains synthetic fixture data and no credential validation.
 
 See the [authoritative architecture](sentinel-architecture.md) for the full trust-boundary and planned sandbox contracts.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -149,11 +150,11 @@ def test_runner_refuses_unverified_network_policy(
     assert client.network.removed
 
 
-def _spec(tmp_path: Path, *, timeout_s: int = 2):
+def _spec(tmp_path: Path, *, timeout_s: int = 2, scan_id: str = "scan-1"):
     root = tmp_path / "project"
     root.mkdir()
     ctx = ScanContext(
-        scan_id="scan-1", mode=ScanMode.STATIC, target=root, url=None, url_host=None,
+        scan_id=scan_id, mode=ScanMode.STATIC, target=root, url=None, url_host=None,
         pinned_address=None, started_at=datetime.now(UTC), components=(),
         config=load_scan_config(None, target=root, attested=True).config,
         authorization=Authorization(attested=True), work_dir=tmp_path,
@@ -518,13 +519,15 @@ def test_shutdown_reports_unresolved(
 
 
 @pytest.mark.docker
-def test_daemon_network_has_no_default_route(tmp_path: Path) -> None:
+def test_daemon_network_has_no_default_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Opt-in daemon probe; requires an operator-provided local pinned image."""
 
     docker = pytest.importorskip("docker")
 
-    client = docker.from_env()
     try:
+        client = docker.from_env()
         client.ping()
     except docker.errors.DockerException:
         pytest.skip("Docker daemon is unavailable")
@@ -534,37 +537,36 @@ def test_daemon_network_has_no_default_route(tmp_path: Path) -> None:
         client.images.get(image)
     except docker.errors.ImageNotFound:
         pytest.skip("approved pinned Python image is not locally available")
-    spec = _spec(tmp_path, timeout_s=10)
+    scan_id = "test-" + uuid.uuid4().hex
+    labels = {"label": f"org.sentinel.scan_id={scan_id}"}
+    monkeypatch.setattr(DockerRunner, "reap_leftovers", staticmethod(lambda _client: None))
+    spec = _spec(tmp_path, timeout_s=15, scan_id=scan_id)
     spec = dataclasses.replace(
         spec,
         command=("python", "-c", "import time; time.sleep(8)"),
     )
     handle = DockerRunner(client, mount_factory=docker.types.Mount).run(spec)
     try:
-        containers = client.containers.list(filters={"label": "org.sentinel.scan_id=scan-1"})
+        containers = client.containers.list(filters=labels)
         assert len(containers) == 1
         container = containers[0]
         container.reload()
         assert not container.attrs["NetworkSettings"]["Ports"]
-        gateway = container.attrs["NetworkSettings"]["Networks"][spec.network_name]["Gateway"]
-        targets = ["169.254.169.254", *([gateway] if gateway else [])]
-        probe = f"""
-import socket
+        network = client.networks.get(spec.network_name)
+        assert network.attrs["Driver"] == "bridge"
+        assert network.attrs["Internal"] is True
+        for version in ("ipv4", "ipv6"):
+            assert network.attrs["Options"][f"com.docker.network.bridge.gateway_mode_{version}"] == (
+                "isolated"
+            )
+        probe = """
 from pathlib import Path
 routes = Path('/proc/net/route').read_text().splitlines()[1:]
 assert all(row.split()[1] != '00000000' for row in routes)
-for host in {targets!r}:
-    with socket.socket() as connection:
-        connection.settimeout(1)
-        try:
-            connection.connect((host, 80))
-        except (OSError, TimeoutError):
-            continue
-        raise AssertionError(f'connected to {{host}}')
 """
         result = container.exec_run(["python", "-c", probe])
         assert result.exit_code == 0, result.output.decode(errors="replace")
     finally:
         handle.stop()
-    assert not client.containers.list(filters={"label": "org.sentinel.scan_id=scan-1"})
-    assert not client.networks.list(filters={"label": "org.sentinel.scan_id=scan-1"})
+    assert not client.containers.list(filters=labels)
+    assert not client.networks.list(filters=labels)

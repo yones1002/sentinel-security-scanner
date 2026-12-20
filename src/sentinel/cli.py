@@ -1,7 +1,7 @@
 """Sentinel command line.
 
 Static scans call the engine and the registered renderers. Dynamic mode,
-URL mode, and HTML stop here, before any socket. ``--history`` stores the
+and URL mode stop here, before any socket. ``--history`` stores the
 finished scan. ``report --scan-id`` reads that scan back.
 """
 
@@ -28,7 +28,7 @@ from sentinel.errors import AuthorizationError, ExitCode, ScanFailure, UsageErro
 from sentinel.history.compare import compare_reports, comparison_limitations
 from sentinel.history.store import open_history
 from sentinel.models import Finding, ScanReport
-from sentinel.protocols import ScanContext, ScanMode
+from sentinel.protocols import ReportRenderer, ScanContext, ScanMode
 from sentinel.registry import builtin_scanners, renderers
 from sentinel.sandbox.unavailable import DYNAMIC_UNAVAILABLE, UnavailableDynamicRuntime
 
@@ -72,7 +72,6 @@ _AUTH_REQUIRED = (
     "dynamic scanning requires --authorized; "
     "refusing before any network or container operation"
 )
-_HTML_UNAVAILABLE = "html format is not in this build (milestone 3)"
 _URL_USERINFO = "URL must not contain a backslash or userinfo"
 _URL_SCHEME = "URL scheme must be http or https"
 _URL_HOSTNAME = "URL hostname is missing or has a trailing dot"
@@ -328,8 +327,7 @@ def _scan(
     dynamic_request = dynamic or scan_all or url is not None
     if dynamic_request:
         _refuse_dynamic(url, authorized=authorized, allow_host=allow_host)
-    if report_format == "html":
-        raise UsageError(_HTML_UNAVAILABLE)
+    renderer = _select_renderer(report_format)
     if path is None:
         raise UsageError("a path or --url is required")
     history_store = open_history() if history else None
@@ -357,7 +355,7 @@ def _scan(
         if compare is not None:
             baseline = open_history(create=False).load(compare)
             report = _with_comparison(baseline, report)
-        rendered = _render(report, report_format)
+        rendered = renderer.render(report)
         if output is None:
             typer.echo(rendered, nl=False)
         else:
@@ -382,13 +380,12 @@ def _show_report(
         raise UsageError("--scan-id is required")
     if report_format not in _FORMATS:
         raise UsageError(f"unknown format: {report_format}")
-    if report_format == "html":
-        raise UsageError(_HTML_UNAVAILABLE)
+    renderer = _select_renderer(report_format)
     history_store = open_history(create=False)
     report = history_store.load(scan_id)
     if compare is not None:
         report = _with_comparison(history_store.load(compare), report)
-    rendered = _render(report, report_format)
+    rendered = renderer.render(report)
     if output is None:
         typer.echo(rendered, nl=False)
     else:
@@ -411,10 +408,16 @@ def _refuse_dynamic(url: str | None, *, authorized: bool, allow_host: list[str] 
     raise UsageError(DYNAMIC_UNAVAILABLE)
 
 
-def _render(report: ScanReport, report_format: str) -> str:
+def _select_renderer(report_format: str) -> ReportRenderer:
+    if report_format == "html":
+        from sentinel.reports.html_report import HtmlReportRenderer
+
+        renderer = HtmlReportRenderer()
+        renderer.prepare()
+        return renderer
     for renderer in renderers():
         if renderer.format_id == report_format:
-            return renderer.render(report)
+            return renderer
     raise UsageError(f"unknown format: {report_format}")
 
 

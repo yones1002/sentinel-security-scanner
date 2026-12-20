@@ -1,7 +1,7 @@
 """Explicit scanner registration.
 
 Registration does not read entry points. Surface, Semgrep, OSV-Scanner, Trivy,
-Bandit, JSON, and Markdown are registered here. ``builtin_scanners`` applies the timeout
+Bandit, JSON, Markdown, and HTML are registered here. ``builtin_scanners`` applies the timeout
 ceiling. The engine does not clamp a timeout that reaches ``run_scan`` directly.
 """
 
@@ -37,10 +37,13 @@ def builtin_scanners() -> tuple[Scanner, ...]:
 
 
 def renderers() -> tuple[ReportRenderer, ...]:
-    """Return the JSON renderer and then the Markdown renderer."""
+    """Return JSON, Markdown, and HTML without importing Jinja2."""
+    from sentinel.reports.html_report import HtmlReportRenderer
+
     selected: tuple[ReportRenderer, ...] = (
         JsonReportRenderer(),
         MarkdownReportRenderer(),
+        HtmlReportRenderer(),
     )
     enforce_renderer_ids(selected)
     return selected

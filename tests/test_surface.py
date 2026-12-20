@@ -103,7 +103,7 @@ def test_registry_lists_surface_semgrep_osv_trivy_and_bandit() -> None:
         "trivy",
         "bandit",
     ]
-    assert [item.format_id for item in renderers()] == ["json", "markdown"]
+    assert [item.format_id for item in renderers()] == ["json", "markdown", "html"]
     scanner = scanners[0]
     assert scanner.version == __version__
     assert scanner.rule_pack_version == "surface-1"
