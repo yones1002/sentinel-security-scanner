@@ -719,8 +719,9 @@ def test_cli_history_round_trip_and_refuses_compare_html_and_maintenance(
     assert compared.exit_code == 0
     assert "## Comparison" in compared.stdout
     html = runner.invoke(app, ["report", "--scan-id", scan_id, "--format", "html"])
-    assert html.exit_code == 1
-    assert "html format is not in this build (milestone 3)" in html.stderr
+    assert html.exit_code == 0
+    assert html.stdout.startswith("<!DOCTYPE html>")
+    assert scan_id in html.stdout
     listed = runner.invoke(app, ["history", "list"])
     assert listed.exit_code == 0
     assert scan_id in listed.stdout
@@ -793,16 +794,24 @@ def test_history_off_does_not_create_a_database(
     assert not xdg.exists()
 
 
-def test_html_with_history_does_not_create_a_database(
+def test_missing_html_dependency_does_not_create_a_database(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     xdg = tmp_path / "xdg"
     monkeypatch.setenv("XDG_DATA_HOME", str(xdg))
     target = tmp_path / "tree"
     target.mkdir()
+    original_import = __import__
+
+    def without_jinja(name: str, *args: object, **kwargs: object):
+        if name == "jinja2":
+            raise ImportError("jinja2 unavailable")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", without_jinja)
     result = runner.invoke(app, ["scan", "--history", "--format", "html", str(target)])
     assert result.exit_code == 1
-    assert "html format is not in this build (milestone 3)" in result.stderr
+    assert "install sentinel[html]" in result.stderr
     assert not xdg.exists()
 
 

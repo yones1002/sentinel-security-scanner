@@ -922,7 +922,7 @@ def test_registration_ceiling_and_empty_builtins() -> None:
                 _Registered("surface", frozenset({"static"}), 30),
             )
         )
-    assert [item.format_id for item in renderers()] == ["json", "markdown"]
+    assert [item.format_id for item in renderers()] == ["json", "markdown", "html"]
     registered = builtin_scanners()
     assert [item.name for item in registered] == [
         "surface",

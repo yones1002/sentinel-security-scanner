@@ -856,7 +856,7 @@ Timeouts. Static `timeout_s` defaults to 300 and must be less than or equal to 6
 | `bandit` | `COMPONENT` | `static` | milestone 2, Python components only, with `exclude_roots` |
 | `passive-http` | `ROOT` | `dynamic` | milestone 4 |
 
-`registry.renderers()` returns the JSON and Markdown renderers in milestone 1. HTML joins in milestone 3. Unknown `--format` is exit 1.
+`registry.renderers()` returns JSON, Markdown, and HTML. The HTML renderer loads Jinja2 only when the format is selected. Unknown `--format` is exit 1.
 
 #### Built-in surface scanner (milestone 1)
 
@@ -1699,7 +1699,7 @@ sentinel report --scan-id ID [--format json|markdown|html] [--output PATH]
 
 Defaults: `--static`, `--format markdown`, `--fail-on none`, history off, strict tools off.
 
-Mutual exclusion: `PATH` versus `--url`. `--static` versus `--dynamic` versus `--all`. HTML format before milestone 3 exits 1 with a clear message, after authorization checks.
+Mutual exclusion: `PATH` versus `--url`. `--static` versus `--dynamic` versus `--all`. HTML without the optional HTML extra exits 1 with an install hint, after authorization checks and before scanning or opening scan history.
 
 `sentinel plugins list` columns, in order: `name`, `version`, `rule_pack_version`, `modes`, `scope`, `probe`. `version` is the adapter SemVer. `rule_pack_version` is blank when the scanner's value is `None`. `probe` is `available`, `missing`, or `failed`, plus the reason when not available. `sentinel detect` columns are in the detection section. `--confirm-ambiguous-reads` is registered in the milestone-4 CLI PR, default off. Until that PR, the option is absent. An in-repo file cannot set it.
 

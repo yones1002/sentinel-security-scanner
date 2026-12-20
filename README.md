@@ -13,7 +13,7 @@ Sentinel is a local defensive security scanner for project trees the operator ow
 - `sentinel history list` prints stored scan IDs, UTC start times, targets, and finding counts.
 - `sentinel history prune --older-than DAYS` permanently deletes stored scans (and their findings) strictly older than the requested age. It does not modify scanned projects.
 
-`--dynamic`, `--all`, and `--url` do not perform a scan in this build. The Jinja2 HTML renderer exists and produces an offline report with escaping and no external assets or network dependency, but **`--format html` is not yet available through the CLI**. The [example HTML report](docs/examples/monorepo-report.html) comes from an actual synthetic fixture scan.
+`--dynamic`, `--all`, and `--url` do not perform a scan in this build. Install `sentinel[html]` to use `--format html` with `scan` or `report`. HTML reports escape report text and work offline without external assets. The [example HTML report](docs/examples/monorepo-report.html) comes from an actual synthetic fixture scan.
 
 ## Install and optional tools
 
@@ -23,7 +23,7 @@ Python 3.12 or newer is required. Core Python dependencies are Pydantic and Type
 python -m pip install .
 # For development and HTML renderer tests:
 python -m pip install -e ".[dev]"
-# For direct use of the optional HTML renderer:
+# For HTML output, including from the CLI:
 python -m pip install ".[html]"
 ```
 

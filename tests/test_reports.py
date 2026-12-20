@@ -516,7 +516,7 @@ def test_registered_renderers_echo_the_engine_target(
     assert report.target == str(ctx.target)
     assert any(item.evidence.rule_id == "sentinel.surface.env-file" for item in report.findings)
     selected = renderers()
-    assert [item.format_id for item in selected] == ["json", "markdown"]
+    assert [item.format_id for item in selected] == ["json", "markdown", "html"]
     assert all(isinstance(item, ReportRenderer) for item in selected)
     for renderer in selected:
         text = renderer.render(report)

@@ -7,8 +7,13 @@ only when a report is rendered.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from sentinel.errors import UsageError
 from sentinel.models import Comparison, ScanReport
+
+if TYPE_CHECKING:
+    from jinja2 import Template
 
 
 class HtmlReportRenderer:
@@ -16,11 +21,18 @@ class HtmlReportRenderer:
 
     format_id = "html"
 
+    def __init__(self) -> None:
+        self._template: Template | None = None
+
+    def prepare(self) -> Template:
+        """Check the optional dependency and load the template before scanning."""
+        if self._template is None:
+            self._template = _environment().get_template("report.html.j2")
+        return self._template
+
     def render(self, report: ScanReport, compare: Comparison | None = None) -> str:
         document = _selected_report(report, compare)
-        environment = _environment()
-        template = environment.get_template("report.html.j2")
-        rendered = template.render(report=document)
+        rendered = self.prepare().render(report=document)
         if rendered.endswith("\n"):
             return rendered
         return rendered + "\n"
