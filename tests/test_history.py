@@ -765,7 +765,7 @@ def test_run_scan_persists_before_it_returns(tmp_path: Path) -> None:
     assert loaded.totals == report.totals
 
 
-def test_cli_history_round_trip_and_refuses_compare_html_and_maintenance(
+def test_cli_history_report_formats_and_maintenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     xdg = tmp_path / "xdg"
@@ -1302,5 +1302,9 @@ def test_incomplete_saved_scan_does_not_report_a_baseline_finding_as_resolved(
         comparison = ScanReport.model_validate_json(result.stdout).comparison
         assert comparison is not None
         assert comparison.resolved == comparison.resolved_findings == []
+    elif format_id == "html":
+        assert '<section id="comparison">' in result.stdout
+        assert "Resolved (0)" in result.stdout
+        assert "Resolved finding details" not in result.stdout
     else:
         assert "### Resolved finding" not in result.stdout

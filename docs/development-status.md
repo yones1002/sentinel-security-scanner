@@ -75,6 +75,10 @@ Updated 2026-12-20. This is a snapshot, not a substitute for the
   not fully run on the side where it is missing. Reports explain withheld
   classifications; observed matches still persist. This uses stored
   invocation status and requires no history schema migration.
+- HTML now shows the baseline ID, new/resolved/persisting fingerprints,
+  changes, and resolved finding summaries. The wheel and sdist smoke check
+  removes a synthetic finding and verifies it is rendered as resolved by
+  the installed CLI.
 
 ## Next step
 

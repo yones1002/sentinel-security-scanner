@@ -119,6 +119,25 @@ def _check_installed(archive: Path, workspace: Path) -> None:
     _require(html_text.startswith("<!DOCTYPE html>"), "installed HTML renderer did not render HTML")
     _require(_FIXTURE_MARKER not in json_text + html_text, "fixture contents leaked into a report")
 
+    (fixture / ".env").unlink()
+    comparison_path = workspace / "comparison.html"
+    _run(
+        *base, "--compare", report["scan_id"], "--format", "html", "--output", comparison_path,
+        cwd=workspace, env=env,
+    )
+    comparison = comparison_path.read_text(encoding="utf-8")
+    fingerprint = next(
+        row["fingerprint"] for row in report["findings"] if row["location"]["path"] == ".env"
+    )
+    _require(
+        all(item in comparison for item in (
+            '<section id="comparison">', f'Baseline: {report["scan_id"]}',
+            "Resolved (1)", "Resolved finding details", fingerprint,
+        )),
+        "installed HTML renderer did not show the resolved fixture finding",
+    )
+    _require(_FIXTURE_MARKER not in comparison, "fixture contents leaked into comparison")
+
     history = _run(cli, "history", "list", cwd=workspace, env=env)
     db = Path(env["XDG_DATA_HOME"]) / "sentinel" / "history.db"
     db_bytes = db.read_bytes()
@@ -130,7 +149,7 @@ def _check_installed(archive: Path, workspace: Path) -> None:
     _require(preview.strip() == "Would prune 0 scan(s).", "unexpected history preview")
     _require(db.read_bytes() == db_bytes, "history preview changed the database")
     if os.name == "posix":
-        for path in (json_path, html_path, db):
+        for path in (json_path, html_path, comparison_path, db):
             _require(stat.S_IMODE(path.stat().st_mode) == 0o600, f"{path.name} is not private")
 
     print(f"PASS: {archive.name}; package data, installed CLI, reports and history", flush=True)

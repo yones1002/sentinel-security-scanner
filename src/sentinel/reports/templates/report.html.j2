@@ -169,5 +169,75 @@
       <p>None.</p>
     {% endif %}
   </section>
-</body>
+{% if report.comparison is not none %}
+  {% set comparison = report.comparison %}
+  <section id="comparison">
+    <h2>Comparison</h2>
+    <p>Baseline: {{ comparison.baseline_scan_id }}</p>
+    <p>See Limitations for any classifications that could not be made.</p>
+
+    {% for label, fingerprints in (("New", comparison.new), ("Resolved", comparison.resolved), ("Persisting", comparison.persisting)) %}
+      <h3>{{ label }} ({{ fingerprints | length }})</h3>
+      {% if fingerprints %}
+        <ul>
+          {% for fingerprint in fingerprints %}
+            <li><code>{{ fingerprint }}</code></li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p>None.</p>
+      {% endif %}
+    {% endfor %}
+
+    <h3>Changed ({{ comparison.changed | length }})</h3>
+    {% if comparison.changed %}
+      <table>
+        <thead>
+          <tr><th>Fingerprint</th><th>Previous severity</th><th>Current severity</th><th>Previous kind</th><th>Current kind</th></tr>
+        </thead>
+        <tbody>
+          {% for change in comparison.changed %}
+            <tr>
+              <td><code>{{ change.fingerprint }}</code></td>
+              <td>{{ change.baseline_severity.value }}</td>
+              <td>{{ change.severity.value }}</td>
+              <td>{{ change.baseline_kind.value }}</td>
+              <td>{{ change.kind.value }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p>None.</p>
+    {% endif %}
+
+    {% if comparison.resolved_findings %}
+      <h3>Resolved finding details</h3>
+      <table>
+        <thead>
+          <tr><th>Title</th><th>Previous severity</th><th>Source</th><th>Scanner</th><th>Fingerprint</th></tr>
+        </thead>
+        <tbody>
+          {% for finding in comparison.resolved_findings %}
+            <tr>
+              <td>{{ finding.title }}</td>
+              <td>{{ finding.severity.value }}</td>
+              <td>
+                {% if finding.location.path is not none %}
+                  {{ finding.location.path }}{% if finding.location.line is not none %}:{{ finding.location.line }}{% endif %}
+                {% elif finding.location.endpoint is not none %}
+                  {{ finding.location.endpoint }}
+                {% else %}
+                  None.
+                {% endif %}
+              </td>
+              <td>{{ finding.scanner }}</td>
+              <td><code>{{ finding.fingerprint }}</code></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </section>
+{% endif %}</body>
 </html>

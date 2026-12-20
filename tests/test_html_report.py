@@ -17,6 +17,7 @@ from sentinel.config import load_scan_config
 from sentinel.engine import run_scan
 from sentinel.errors import UsageError
 from sentinel.models import (
+    ChangedFinding,
     Comparison,
     ComponentKind,
     Evidence,
@@ -329,7 +330,7 @@ def test_invalid_compare_is_rejected_like_the_other_renderers() -> None:
     stored = _comparison("00000000-0000-4000-8000-000000000099")
     other = _comparison("00000000-0000-4000-8000-000000000098", "ef" * 32)
     rendered = _render(report, stored)
-    assert "00000000-0000-4000-8000-000000000099" not in rendered
+    assert stored.baseline_scan_id in rendered
     assert f"Scan: {report.scan_id}" in rendered
     with pytest.raises(ValueError, match="comparison argument does not match report.comparison"):
         _render(_report(comparison=stored), other)
@@ -337,6 +338,43 @@ def test_invalid_compare_is_rejected_like_the_other_renderers() -> None:
         _render(object(), None)
     with pytest.raises(TypeError, match="compare must be a Comparison or None"):
         _render(report, object())
+
+
+def test_comparison_shows_deltas_and_escapes_resolved_finding_text() -> None:
+    resolved = _finding()
+    baseline = "00000000-0000-4000-8000-000000000099"
+    shared_fp = "de" * 32
+    new_fp = "cd" * 32
+    comparison = Comparison(
+        baseline_scan_id=baseline,
+        new=[new_fp],
+        resolved=[resolved.fingerprint],
+        persisting=[shared_fp],
+        changed=[ChangedFinding(
+            fingerprint=shared_fp, baseline_severity="low", severity="high",
+            baseline_kind="potential", kind="misconfiguration",
+        )],
+        resolved_findings=[resolved],
+    )
+    report = _report(findings=[], comparison=comparison)
+    rendered = _render(report)
+    assert '<section id="comparison">' in rendered
+    delta = _section(rendered, "comparison", None)
+    for text in (baseline, new_fp, shared_fp, resolved.fingerprint, "New (1)", "Resolved (1)",
+                 "Persisting (1)", "Changed (1)", "potential", "misconfiguration", "low", "high"):
+        assert text in delta
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in delta
+    assert "&lt;img" in delta
+    assert "<script>" not in delta
+    assert "<img" not in delta
+
+
+def test_comparison_section_is_only_present_when_requested() -> None:
+    assert '<section id="comparison">' not in _render(_report())
+    empty = _comparison(_EXAMPLE_SCAN_ID).model_copy(update={"new": []})
+    delta = _section(_render(_report(comparison=empty)), "comparison", None)
+    for label in ("New", "Resolved", "Persisting", "Changed"):
+        assert f"{label} (0)" in delta
 
 
 def test_missing_jinja_names_the_html_extra(monkeypatch: pytest.MonkeyPatch) -> None:
