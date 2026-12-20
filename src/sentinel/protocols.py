@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from sentinel.config import Authorization, ScanConfig
 from sentinel.models import Comparison, Component, Finding, ScanReport
@@ -103,12 +103,26 @@ class ScanPluginResult:
     requests: tuple[RequestRecord, ...] = ()
 
 
-@dataclass(frozen=True)
-class SandboxHandle:
-    """A started sandbox. URL mode does not create one."""
+@runtime_checkable
+class SandboxHandle(Protocol):
+    """A live sandbox lifecycle, without an HTTP endpoint."""
 
-    base_url: str
     scan_id: str
+
+    @property
+    def cleanup_status(self) -> Literal["running", "cleanup_pending", "cleaned", "unconfirmed"]: ...
+
+    @property
+    def cleanup_errors(self) -> tuple[str, ...]: ...
+
+    @property
+    def container_id(self) -> str | None: ...
+
+    @property
+    def network_id(self) -> str | None: ...
+
+    @property
+    def timed_out(self) -> bool: ...
 
     def stop(self) -> None: ...
 

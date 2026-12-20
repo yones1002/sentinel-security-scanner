@@ -58,15 +58,16 @@ def test_engine_ast_rejects_registry_scanners_and_docker() -> None:
     assert leaked == []
 
 
-def test_no_module_imports_docker_before_the_runner_exists() -> None:
+def test_only_docker_runner_may_import_docker() -> None:
     runner = SRC / "sandbox" / "docker_runner.py"
-    assert not runner.exists()
+    assert runner.is_file()
     leaked: list[str] = []
     for path in sorted(SRC.rglob("*.py")):
         for name in _modules(path):
-            if _imports_docker(name):
+            if _imports_docker(name) and path != runner:
                 leaked.append(f"{path.relative_to(ROOT)}:{name}")
     assert leaked == []
+    assert any(_imports_docker(name) for name in _modules(runner))
 
 
 def test_protocols_and_registry_stay_leaves() -> None:
