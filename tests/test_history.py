@@ -30,6 +30,7 @@ from sentinel.history.store import (
     HistoryStore,
     default_history_path,
     open_history,
+    preview_prune,
 )
 from sentinel.models import (
     ComponentKind,
@@ -730,6 +731,44 @@ def test_cli_history_round_trip_and_refuses_compare_html_and_maintenance(
     assert pruned.stdout == "Pruned 0 scan(s).\n"
 
 
+def test_saved_report_rejects_an_output_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    store = open_history()
+    scan = _report()
+    store.save(scan, _config())
+    result = runner.invoke(app, ["report", "--scan-id", scan.scan_id, "--output", str(tmp_path)])
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "could not write report" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert store.load(scan.scan_id) == scan
+
+
+
+def test_history_list_does_not_migrate_or_remove_a_pending_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    path = tmp_path / "sentinel" / "history.db"
+    report = _report(_finding())
+    _version0(path, report)
+    pending = path.with_suffix(".db.next")
+    pending.write_bytes(b"keep pending migration copy")
+    initial_bytes = path.read_bytes()
+    initial_mode = stat.S_IMODE(path.stat().st_mode)
+
+    result = runner.invoke(app, ["history", "list"])
+
+    assert result.exit_code == 0, result.stderr
+    assert report.scan_id in result.stdout
+    assert pending.exists()
+    assert pending.read_bytes() == b"keep pending migration copy"
+    assert path.read_bytes() == initial_bytes
+    assert stat.S_IMODE(path.stat().st_mode) == initial_mode
+
+
 def test_history_prune_uses_absolute_cutoff_and_cascades(tmp_path: Path) -> None:
     store = HistoryStore(tmp_path / "sentinel" / "history.db")
     cutoff = datetime(2026, 11, 18, 12, tzinfo=UTC)
@@ -780,6 +819,47 @@ def test_prune_missing_history_does_not_create_it(
     assert result.exit_code == 0
     assert result.stdout == "Pruned 0 scan(s).\n"
     assert not xdg.exists()
+
+
+def test_prune_preview_preserves_database_and_matches_the_cutoff(tmp_path: Path) -> None:
+    path = tmp_path / "sentinel" / "history.db"
+    store = HistoryStore(path)
+    old = _report(_finding())
+    clock = old.started_at + timedelta(days=3)
+    store.save(old, _config())
+    existing = path.read_bytes()
+    assert preview_prune(2, path=path, now=clock) == 1
+    assert preview_prune(3, path=path, now=clock) == 0
+    assert path.read_bytes() == existing
+    assert store.load(old.scan_id) == old
+    assert store.prune(2, now=clock) == 1
+
+
+def test_prune_preview_cli_never_creates_missing_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    result = runner.invoke(app, ["history", "prune", "--older-than", "30", "--dry-run"])
+    assert result.exit_code == 0
+    assert result.stdout == "Would prune 0 scan(s).\n"
+    assert not data.exists()
+
+
+def test_cannot_write_report_over_its_own_history_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    store = open_history()
+    scan = _report()
+    store.save(scan, _config())
+    existing = store.path.read_bytes()
+    result = runner.invoke(
+        app, ["report", "--scan-id", scan.scan_id, "--output", str(store.path)]
+    )
+    assert result.exit_code == 2
+    assert "reserved history database" in result.stderr
+    assert store.path.read_bytes() == existing
 
 
 def test_history_off_does_not_create_a_database(

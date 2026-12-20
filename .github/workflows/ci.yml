@@ -27,3 +27,26 @@ jobs:
       - name: Run pytest
         # Docker daemon integration tests are opt-in; fake runner tests stay here.
         run: python -m pytest -m "not docker"
+      - name: Smoke-test the built wheel in a clean environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset PYTHONPATH
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          python -m pip wheel --no-deps --wheel-dir "$work" .
+          wheels=("$work"/*.whl)
+          test "${#wheels[@]}" -eq 1
+          python -m venv "$work/venv"
+          "$work/venv/bin/python" -m pip install "${wheels[0]}[html]"
+          cd "$work"
+          mkdir fixture
+          export XDG_DATA_HOME="$work/history"
+          cli="$work/venv/bin/sentinel"
+          test "$("$cli" version)" = "$("$work/venv/bin/python" -I -m sentinel version)"
+          "$cli" scan --history --format json --output report.json fixture
+          "$cli" scan --format html --output report.html fixture
+          grep -q '<!DOCTYPE html>' report.html
+          test "$(stat -c '%a' report.json)" = 600
+          "$cli" history list | grep -F fixture
+          "$cli" history prune --older-than 30 --dry-run

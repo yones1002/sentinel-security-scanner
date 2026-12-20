@@ -129,6 +129,26 @@ def _stored_time(value: str) -> datetime:
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
+def _retention_cutoff(older_than_days: int, now: datetime | None) -> datetime:
+    if type(older_than_days) is not int or older_than_days < 1:
+        raise UsageError("--older-than must be a positive number of days")
+    if now is not None and now.utcoffset() is None:
+        raise UsageError("history cutoff requires a timezone-aware clock")
+    try:
+        utc_now = datetime.now(UTC) if now is None else now.astimezone(UTC)
+        return utc_now - timedelta(days=older_than_days)
+    except OverflowError as exc:
+        raise UsageError("--older-than is outside the supported date range") from exc
+
+
+def _stale_ids(conn: sqlite3.Connection, cutoff: datetime) -> list[tuple[str]]:
+    return [
+        (row["scan_id"],)
+        for row in conn.execute("SELECT scan_id, started_at FROM scans")
+        if _stored_time(row["started_at"]) < cutoff
+    ]
+
+
 def default_history_path() -> Path:
     """Return ``$XDG_DATA_HOME/sentinel/history.db`` or the home fallback.
 
@@ -153,6 +173,59 @@ def open_history(path: Path | None = None, *, create: bool = True) -> HistorySto
 
     location = default_history_path() if path is None else path
     return HistoryStore(location, create=create)
+
+
+def list_history(path: Path | None = None) -> list[ScanSummary]:
+    """Read metadata only. A missing history is an empty history."""
+    location = default_history_path() if path is None else path
+    if not location.exists():
+        return []
+    conn = _open_readonly(location)
+    try:
+        version = _migration_version(conn)
+        if version > CURRENT_VERSION:
+            raise ScanFailure(
+                f"history database migration version {version} is newer than this build"
+            )
+        rows = conn.execute(
+            """
+            SELECT scan_id, started_at, target,
+              (SELECT count(*) FROM findings WHERE findings.scan_id = scans.scan_id) AS n
+            FROM scans
+            """
+        )
+        summaries = [
+            ScanSummary(row["scan_id"], _stored_time(row["started_at"]), row["target"], row["n"])
+            for row in rows
+        ]
+    except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
+        raise ScanFailure("history database cannot be read") from exc
+    finally:
+        conn.close()
+    summaries.sort(key=lambda item: item.scan_id)
+    summaries.sort(key=lambda item: item.started_at, reverse=True)
+    return summaries
+
+
+def preview_prune(
+    older_than_days: int, *, path: Path | None = None, now: datetime | None = None
+) -> int:
+    """Count candidates without opening a writable connection or running migrations."""
+    cutoff = _retention_cutoff(older_than_days, now)
+    location = default_history_path() if path is None else path
+    if not location.exists():
+        return 0
+    conn = _open_readonly(location)
+    try:
+        version = _migration_version(conn)
+        if version > CURRENT_VERSION:
+            raise ScanFailure("history database is newer than this build")
+        # Old supported schemas already store scan IDs and start timestamps.
+        return len(_stale_ids(conn, cutoff))
+    except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
+        raise ScanFailure("history database could not be previewed") from exc
+    finally:
+        conn.close()
 
 
 class HistoryStore:
@@ -230,39 +303,11 @@ class HistoryStore:
 
     def list_scans(self) -> list[ScanSummary]:
         """Read metadata only. A missing history is an empty history."""
-        if not self.path.exists():
-            return []
-        conn = _open_readonly(self.path)
-        try:
-            rows = conn.execute(
-                """
-                SELECT scan_id, started_at, target,
-                  (SELECT count(*) FROM findings WHERE findings.scan_id = scans.scan_id) AS n
-                FROM scans
-                """
-            )
-            summaries = [
-                ScanSummary(row["scan_id"], _stored_time(row["started_at"]), row["target"], row["n"])
-                for row in rows
-            ]
-        except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
-            raise ScanFailure("history database cannot be read") from exc
-        finally:
-            conn.close()
-        summaries.sort(key=lambda item: item.scan_id)
-        summaries.sort(key=lambda item: item.started_at, reverse=True)
-        return summaries
+        return list_history(self.path)
 
     def prune(self, older_than_days: int, *, now: datetime | None = None) -> int:
         """Delete scans strictly older than the cutoff, in one writer transaction."""
-        if type(older_than_days) is not int or older_than_days < 1:
-            raise UsageError("--older-than must be a positive number of days")
-        try:
-            cutoff = (now if now is not None else datetime.now(UTC)) - timedelta(
-                days=older_than_days
-            )
-        except OverflowError as exc:
-            raise UsageError("--older-than is outside the supported date range") from exc
+        cutoff = _retention_cutoff(older_than_days, now)
         if not self.path.exists():
             return 0
         conn = self.connect()
@@ -272,11 +317,7 @@ class HistoryStore:
             conn.execute("PRAGMA secure_delete=ON")
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
-                stale = [
-                    (row["scan_id"],)
-                    for row in conn.execute("SELECT scan_id, started_at FROM scans")
-                    if _stored_time(row["started_at"]) < cutoff
-                ]
+                stale = _stale_ids(conn, cutoff)
                 conn.executemany("DELETE FROM scans WHERE scan_id = ?", stale)
         except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
             raise ScanFailure("history database could not be pruned") from exc

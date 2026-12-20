@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -110,12 +111,12 @@ class FakeClient:
         return self.container
 
     def _get_network(self, name: str) -> FakeNetwork:
-        if self.network_args is None or name != self.network_args[0] or self.network.removed:
+        if self.network_args is None or name not in (self.network_args[0], self.network.id) or self.network.removed:
             raise FakeNotFound()
         return self.network
 
     def _get_container(self, name: str) -> FakeContainer:
-        if self.container_args is None or name != self.container_args[1]["name"] or self.container.status == "removed":
+        if self.container_args is None or name not in (self.container_args[1]["name"], self.container.id) or self.container.status == "removed":
             raise FakeNotFound()
         return self.container
 
@@ -386,6 +387,161 @@ def test_uncertain_create_is_reconciled_by_owned_name(
     assert client.network.removed
 
 
+@pytest.mark.parametrize("resource", ["container", "network"])
+def test_failed_create_without_visible_resource_is_unconfirmed(
+    tmp_path: Path, fast_supervisor: CleanupSupervisor, resource: str,
+) -> None:
+    client = FakeClient()
+    collection = client.containers if resource == "container" else client.networks
+
+    def timed_out(*_args: object, **_kwargs: object) -> None:
+        raise TimeoutError("create reply not received")
+
+    collection.create = timed_out
+    with pytest.raises(ScanFailure, match=rf"cleanup unconfirmed:.*{resource} creation"):
+        _runner(client, fast_supervisor).run(_spec(tmp_path))
+    if resource == "container":
+        assert client.network.removed
+    with pytest.raises(ScanFailure, match="capacity exhausted or unresolved"):
+        DockerLifecycleHandle("next", time.monotonic() + 10, fast_supervisor)
+
+
+def test_cleanup_retries_after_an_initial_negative_create_lookup(
+    tmp_path: Path, fast_supervisor: CleanupSupervisor,
+) -> None:
+    client = FakeClient()
+    client.on_create = lambda: (_ for _ in ()).throw(TimeoutError("create reply lost"))
+    get = client.containers.get
+    lookups = 0
+
+    def delayed_visibility(name: str) -> FakeContainer:
+        nonlocal lookups
+        lookups += 1
+        if lookups == 1:
+            raise FakeNotFound()
+        return get(name)
+
+    client.containers.get = delayed_visibility
+    with pytest.raises(ScanFailure, match="sandbox could not be started"):
+        _runner(client, fast_supervisor).run(_spec(tmp_path))
+    assert lookups >= 2
+    assert client.container.status == "removed"
+    assert client.network.removed
+
+
+def test_malformed_create_response_is_not_confirmed_absence(
+    tmp_path: Path, fast_supervisor: CleanupSupervisor,
+) -> None:
+    client = FakeClient()
+    client.networks.create = lambda *_a, **_kw: {"unexpected": True}
+    with pytest.raises(ScanFailure, match="cleanup unconfirmed.*network creation"):
+        _runner(client, fast_supervisor).run(_spec(tmp_path))
+    assert client.container_args is None
+
+
+def test_daemon_404_for_known_removed_ids_confirms_absence(
+    tmp_path: Path, fast_supervisor: CleanupSupervisor,
+) -> None:
+    client = FakeClient()
+    handle = _runner(client, fast_supervisor).run(_spec(tmp_path))
+    client.container.status = "removed"
+    client.network.removed = True
+    queried: list[str] = []
+    for collection in (client.containers, client.networks):
+        original_get = collection.get
+
+        def record(key: str, get=original_get) -> object:
+            queried.append(key)
+            return get(key)
+
+        collection.get = record
+    handle.stop()
+    assert queried == ["container-id", "network-id"]
+    assert handle.cleanup_status == "cleaned"
+    assert "remove" not in client.container.calls
+    assert "remove" not in client.network.calls
+
+
+@pytest.mark.parametrize("lookup_error", [TimeoutError, ConnectionError, None])
+def test_unknown_lookup_never_counts_as_confirmed_absence(
+    tmp_path: Path, fast_supervisor: CleanupSupervisor,
+    lookup_error: type[Exception] | None,
+) -> None:
+    client = FakeClient()
+    handle = _runner(client, fast_supervisor).run(_spec(tmp_path))
+    original_get = client.containers.get
+
+    def unknown(_key: str) -> object:
+        if lookup_error:
+            raise lookup_error("no trustworthy reply")
+        return {"unexpected": True}
+
+    client.containers.get = unknown
+    with pytest.raises(ScanFailure, match="cleanup unconfirmed") as failure:
+        handle.stop()
+    assert handle.cleanup_status == "unconfirmed"
+    assert handle.container_id == "container-id"
+    assert handle.network_id == "network-id"
+    assert "sentinel-container-scan-1" in str(failure.value)
+    assert "sentinel-scan-1" in str(failure.value)
+    assert any("resource lookup failed" in error or "resource inspection invalid" in error
+               for error in handle.cleanup_errors)
+    assert client.container.status == "running"
+    assert client.network.removed
+    with pytest.raises(ScanFailure, match="capacity exhausted or unresolved"):
+        DockerLifecycleHandle("next", time.monotonic() + 10, fast_supervisor)
+    client.containers.get = original_get
+    handle.stop()
+    assert handle.cleanup_status == "cleaned"
+
+
+def test_successful_remove_response_without_absence_is_unconfirmed(
+    tmp_path: Path, fast_supervisor: CleanupSupervisor,
+) -> None:
+    client = FakeClient()
+    handle = _runner(client, fast_supervisor).run(_spec(tmp_path))
+    original_remove = client.container.remove
+    client.container.remove = lambda **_kwargs: None
+    with pytest.raises(ScanFailure, match="container still present"):
+        handle.stop()
+    assert handle.cleanup_status == "unconfirmed"
+    assert client.network.removed
+    client.container.remove = original_remove
+    handle.stop()
+    assert handle.cleanup_status == "cleaned"
+
+
+def test_late_resource_is_recovered_by_reaper_after_owner_exit(
+    tmp_path: Path, fast_supervisor: CleanupSupervisor, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = FakeClient()
+    attempted = None
+
+    def lose_create_reply(name: str, **kwargs: object) -> None:
+        nonlocal attempted
+        attempted = (name, kwargs)
+        raise TimeoutError("network create response lost")
+
+    client.networks.create = lose_create_reply
+    with pytest.raises(ScanFailure, match="cleanup unconfirmed.*network creation"):
+        _runner(client, fast_supervisor).run(_spec(tmp_path))
+    assert attempted is not None
+    assert client.network.calls == []
+    unresolved = fast_supervisor.shutdown(wait_s=0.1)
+    assert any("network=sentinel-scan-1" in message for message in unresolved)
+
+    name, kwargs = attempted
+    late_network = client._create_network(name, **kwargs)
+    late_network.attrs["Created"] = (datetime.now(UTC) - timedelta(seconds=700)).isoformat()
+    foreign = FakeNetwork()
+    foreign.attrs = {**late_network.attrs, "Labels": {}}
+    client.networks.list = lambda **_kw: [foreign, late_network]
+    monkeypatch.setattr("sentinel.sandbox.spec.pid_is_running", lambda _pid: False)
+    DockerRunner.reap_leftovers(client)
+    assert late_network.removed
+    assert not foreign.removed
+
+
 def test_uncertain_start_is_cleaned(
     tmp_path: Path, fast_supervisor: CleanupSupervisor,
 ) -> None:
@@ -445,6 +601,41 @@ def test_stalled_call_does_not_block_scheduler(
     assert len(fast_supervisor._workers) == 2
 
 
+def test_blocked_cleanup_call_keeps_other_worker_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("sentinel.sandbox.docker_runner.STOP_WAIT_S", 1)
+    supervisor = CleanupSupervisor(attempts=3, retry_window=0.5)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocked_remove(*, force: bool) -> None:
+        entered.set()
+        release.wait()
+        FakeContainer.remove(first.container, force=force)
+
+    first = FakeClient()
+    second = FakeClient()
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    first.container.remove = blocked_remove
+    try:
+        stuck = _runner(first, supervisor).run(_spec(tmp_path / "first", timeout_s=10))
+        other = _runner(second, supervisor).run(
+            _spec(tmp_path / "second", timeout_s=10, scan_id="second"),
+        )
+        with pytest.raises(ScanFailure, match="cleanup unconfirmed"):
+            stuck.stop()
+        assert entered.is_set() and not release.is_set()
+        other.stop()
+        assert other.cleanup_status == "cleaned"
+        assert second.network.removed
+        assert first.container.status != "removed"
+    finally:
+        release.set()
+        assert not supervisor.shutdown(wait_s=1)
+
+
 def test_reaper_continues_networks_after_container_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -496,7 +687,12 @@ def test_late_resource_reactivates_exhausted_cleanup(
     while handle.cleanup_status != "unconfirmed" and time.monotonic() < deadline:
         time.sleep(0.005)
     assert handle.cleanup_status == "unconfirmed"
-    network = FakeNetwork()
+    client = FakeClient()
+    network = client.networks.create(handle.network_name, labels={
+        "org.sentinel.managed": "true", "org.sentinel.scan_id": handle.scan_id,
+        "org.sentinel.pid": handle._owner_pid,
+    }, driver="bridge", internal=True, options={})
+    handle._set_client(client)
     handle._attach_network(network)
     handle._creation_done()
     deadline = time.monotonic() + 0.3
@@ -504,6 +700,40 @@ def test_late_resource_reactivates_exhausted_cleanup(
         time.sleep(0.005)
     assert handle.cleanup_status == "cleaned"
     assert network.removed
+
+
+def test_shutdown_workers_wait_until_final_cleanup_is_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    supervisor = CleanupSupervisor()
+    client = FakeClient()
+    handle = _runner(client, supervisor).run(_spec(tmp_path, timeout_s=10))
+    reached_enqueue = threading.Event()
+    release_enqueue = threading.Event()
+    original_put = supervisor._queue.put_nowait
+    outcome: list[tuple[str, ...]] = []
+
+    def delayed_put(item: DockerLifecycleHandle) -> None:
+        reached_enqueue.set()
+        if not release_enqueue.wait(timeout=3):
+            raise AssertionError("test never released the final enqueue")
+        original_put(item)
+
+    monkeypatch.setattr(supervisor._queue, "put_nowait", delayed_put)
+    shutdown = threading.Thread(target=lambda: outcome.append(supervisor.shutdown(wait_s=0.5)))
+    shutdown.start()
+    try:
+        assert reached_enqueue.wait(timeout=2)
+        for worker in supervisor._workers:
+            worker.join(timeout=0.3)
+    finally:
+        release_enqueue.set()
+        shutdown.join(timeout=2)
+    assert not shutdown.is_alive()
+    assert outcome == [()]
+    assert handle.cleanup_status == "cleaned"
+    assert client.container.status == "removed"
+    assert client.network.removed
 
 
 def test_shutdown_reports_unresolved(
@@ -520,10 +750,12 @@ def test_shutdown_reports_unresolved(
 
 @pytest.mark.docker
 def test_daemon_network_has_no_default_route(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
 ) -> None:
     """Opt-in daemon probe; requires an operator-provided local pinned image."""
 
+    if request.config.getoption("-m") != "docker":
+        pytest.skip("run separately with pytest -m docker")
     docker = pytest.importorskip("docker")
 
     try:

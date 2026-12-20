@@ -9,3 +9,6 @@ build/
 .coverage
 htmlcov/
 .idea/
+
+# Local Python entry-point discovery cache
+/.cache/python-entrypoints/

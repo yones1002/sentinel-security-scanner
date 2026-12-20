@@ -148,6 +148,17 @@ def test_static_scan_writes_markdown_and_json(tmp_path: Path) -> None:
     assert '"scan_id"' in rendered.stdout
 
 
+def test_scan_reports_a_clear_error_when_output_is_a_directory(tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    result = runner.invoke(app, ["scan", "--output", str(tmp_path), str(target)])
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "could not write report" in result.stderr
+    assert str(tmp_path) in result.stderr
+    assert "Traceback" not in result.stderr
+
+
 def test_unknown_report_and_empty_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
