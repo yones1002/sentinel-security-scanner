@@ -1,6 +1,3 @@
-"""Sentinel package.
-
-Scanning is not implemented. This module publishes the package version only.
-"""
+"""Sentinel, a local static security scanner."""
 
 __version__ = "0.0.1"
