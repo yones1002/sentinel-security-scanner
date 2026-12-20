@@ -157,24 +157,22 @@ def _read_config(config_path: Path, target: Path | None) -> tuple[dict[str, obje
             if opened.limitation and opened.limitation.startswith("read skipped"):
                 raise UsageError("config file exceeds size limit")
             raise UsageError("config file cannot be read")
-        try:
-            parsed = tomllib.loads(opened.data.decode("utf-8"))
-        except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-            raise UsageError("malformed config") from exc
-        if not isinstance(parsed, dict):
-            raise UsageError("malformed config")
-        return parsed, True
+        return _decode_config(opened.data), True
     try:
         raw = _read_bounded(config_path)
     except OSError as exc:
         raise UsageError("config file cannot be read") from exc
+    return _decode_config(raw), False
+
+
+def _decode_config(raw: bytes) -> dict[str, object]:
     try:
         parsed = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise UsageError("malformed config") from exc
     if not isinstance(parsed, dict):
         raise UsageError("malformed config")
-    return parsed, False
+    return parsed
 
 
 def _read_bounded(path: Path) -> bytes:

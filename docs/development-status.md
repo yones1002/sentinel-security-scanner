@@ -15,7 +15,8 @@ Updated 2026-12-20. This is a snapshot, not a substitute for the
   rewrite existing history.
 - Regression tests use temporary databases only. They exercise simultaneous
   new and legacy opens, lock contention across processes, and a saved report
-  read during pruning.
+  read during pruning. The same branch tests that read errors and parser limits
+  do not crash a static scan, while invalid explicit config is refused.
 
 ## Verified capabilities
 
@@ -29,7 +30,7 @@ Updated 2026-12-20. This is a snapshot, not a substitute for the
 
 ## Validation and release limitations
 
-- Python 3.13: 619 ordinary tests passed; the opt-in Docker test was skipped
+- Shutdown-fix validation on Python 3.13: 619 ordinary tests passed; the opt-in Docker test was skipped
   in that run and passed separately on Docker Engine 29.1.3.
 - The shutdown regression reproduced the failure on `534bb8d` and passed with
   the fix. The real Docker smoke test left no Sentinel-managed test resource.

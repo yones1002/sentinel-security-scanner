@@ -609,6 +609,7 @@ def _emit_literals(state: _Walk, child: str, data: bytes, rules: tuple[str, ...]
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
+        state.note(f"surface skipped non-UTF-8 content: {child}")
         return
     lines = text.splitlines()
     for rule in rules:

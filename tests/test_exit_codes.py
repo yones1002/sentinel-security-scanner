@@ -43,6 +43,29 @@ def _block_scan(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sentinel.cli.run_scan", refuse)
 
 
+@pytest.mark.parametrize("inside", [False, True], ids=["external", "in-project"])
+@pytest.mark.parametrize("problem", [ValueError, RecursionError])
+def test_config_parser_limits_return_a_clean_cli_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inside: bool,
+    problem: type[Exception],
+) -> None:
+    target = tmp_path / "project"
+    target.mkdir()
+    config = (target if inside else tmp_path) / "sentinel.toml"
+    config.write_text("# harmless fixture\n", encoding="utf-8")
+
+    def parse(_text: str) -> object:
+        raise problem("simulated parser failure")
+
+    monkeypatch.setattr("sentinel.config.tomllib.loads", parse)
+    _block_scan(monkeypatch)
+    result = runner.invoke(app, ["scan", str(target), "--config", str(config)])
+    assert result.exit_code == 1
+    assert "malformed config" in result.stderr
+    assert "simulated parser failure" not in result.stderr
+    assert isinstance(result.exception, SystemExit)
+
+
 def test_dynamic_without_authorization_exits_4(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

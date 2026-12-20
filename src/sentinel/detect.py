@@ -783,7 +783,7 @@ def _json_object(walker: _Walker, relative: str) -> dict[str, object] | None:
         return None
     try:
         parsed = json.loads(payload.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (ValueError, RecursionError):
         walker.limitations.append(f"manifest parse error: {relative}")
         return None
     if not isinstance(parsed, dict):
@@ -824,7 +824,7 @@ def _pyproject_frameworks(text: str) -> set[Framework] | None:
     """Frameworks named in pyproject dependency tables. None means invalid TOML."""
     try:
         document = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(document, dict):
         return None

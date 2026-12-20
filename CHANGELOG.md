@@ -13,6 +13,7 @@ Version `0.1.0` is reserved for the completed milestone 1 static preview describ
 - Load a saved report from one SQLite snapshot so a concurrent prune cannot produce incomplete findings.
 - Redact quoted secret assignments, escaped and truncated excerpts, and finding text written directly to history.
 - Mask likely secrets in scanner diagnostics and omit raw scanner exception text and source lines from debug tracebacks.
+- Keep the static scan running after a file read or manifest parsing failure, record skipped non-UTF-8 content, and bound reads of files that grow mid-scan. Invalid explicit configuration is instead refused with a normal CLI error.
 
 ### Added
 

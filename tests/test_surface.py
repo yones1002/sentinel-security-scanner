@@ -303,6 +303,17 @@ def test_k8s_literal_uses_the_parent_directory(tmp_path: Path) -> None:
     _assert_clean(report)
 
 
+def test_non_utf8_compose_file_records_a_limitation_and_keeps_other_findings(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "repo"
+    _write(root, ".env", "placeholder\n")
+    (root / "compose.yml").write_bytes(b"services:\n  example:\n    note: \xff\n")
+    _, report = _scan(root)
+    assert ENV in _ids(report)
+    assert "surface skipped non-UTF-8 content: compose.yml" in report.limitations
+
+
 def test_oversize_compose_file_is_not_read(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     root.mkdir()
