@@ -69,6 +69,13 @@ Updated 2026-12-20. This is a snapshot, not a substitute for the
   This branch has not been pushed, so these are local results, not
   a successful GitHub Actions run or a published release.
 
+## Comparison follow-up
+
+- An unmatched finding is not called new or resolved when its scanner did
+  not fully run on the side where it is missing. Reports explain withheld
+  classifications; observed matches still persist. This uses stored
+  invocation status and requires no history schema migration.
+
 ## Next step
 
 The shutdown fix is integrated in PR #27. The architecture sequences the

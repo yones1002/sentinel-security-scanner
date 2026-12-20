@@ -1320,6 +1320,14 @@ The object above is a schema illustration. `fingerprint` in real output is a SHA
 
 `resolved_findings` is a list of the baseline `Finding` JSON objects whose fingerprints are in `resolved`. New and persisting objects stay in the top-level `findings` array and are not copied again. Changed means the fingerprint matched and severity or kind differed. If `fingerprint_version` on the baseline scan differs from the current scan, do not compute those sets. The comparison object sets them to empty lists and the report says `fingerprint versions differ: <baseline> vs <current>`. Markdown and HTML both print a line `Scan: <scan_id>` before the totals, because the operator needs that id for `--compare`. The JSON field `scan_id` is the same string. Equal fingerprints across scans mean the same canonical identity, not the same evidence text.
 
+For a fingerprint present on only one side, check the other side's recorded
+scanner invocations. The finding's scanner must have at least one executed
+row and no failed or skipped row (including legacy skip records). Otherwise
+do not classify the finding as new or resolved; record a directional count
+in limitations instead. Findings observed on both sides still persist.
+This check does not establish that rule versions, inputs, or coverage within
+a successful scan were equivalent.
+
 #### Ignore list (small, milestone 2)
 
 Operator-level config only:

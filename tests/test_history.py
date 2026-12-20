@@ -1277,3 +1277,30 @@ def test_cli_compare_read_failure_exits_2(
     result = runner.invoke(app, ["scan", "--compare", "baseline", str(target)])
     assert result.exit_code == 2
     assert "history database cannot be read" in result.stderr
+
+
+@pytest.mark.parametrize("format_id", ["json", "markdown", "html"])
+def test_incomplete_saved_scan_does_not_report_a_baseline_finding_as_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, format_id: str,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    baseline = _report(_finding())
+    executed = baseline.scanners.executed[0].model_copy(
+        update={"status": "failed", "finding_count": 0}
+    )
+    incomplete = _report(executed=[executed])
+    store = open_history()
+    store.save(baseline, _config())
+    store.save(incomplete, _config())
+    result = runner.invoke(app, [
+        "report", "--scan-id", incomplete.scan_id, "--compare", baseline.scan_id,
+        "--format", format_id,
+    ])
+    assert result.exit_code == 0, result.stderr
+    assert "not classified as resolved" in result.stdout
+    if format_id == "json":
+        comparison = ScanReport.model_validate_json(result.stdout).comparison
+        assert comparison is not None
+        assert comparison.resolved == comparison.resolved_findings == []
+    else:
+        assert "### Resolved finding" not in result.stdout
