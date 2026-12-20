@@ -530,6 +530,36 @@ def test_scanner_error_keeps_the_next_scanner(tmp_path: Path, caplog: pytest.Log
     assert "Traceback" in caplog.text
 
 
+def test_scanner_diagnostics_do_not_expose_tool_secrets(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    ctx = _context(tmp_path)
+
+    def fail(_ctx: ScanContext, _target: ComponentScanTarget) -> ScanPluginResult:
+        raise ScannerError('failed: {"token":"CANARY-ERROR"}\nCANARY-RAW-TRACEBACK')
+
+    unavailable = FakeScanner(
+        name="unavailable",
+        probe=lambda _ctx: ProbeResult(False, None, 'password="CANARY-PROBE"'),
+    )
+    broken = FakeScanner(name="broken", scan=fail)
+    healthy = FakeScanner(
+        name="healthy",
+        scan=lambda _ctx, _target: ScanPluginResult(
+            findings=(),
+            limitations=('config says api_key="CANARY-LIMITATION"',),
+        ),
+    )
+    caplog.set_level("DEBUG", logger="sentinel.engine")
+    report = _run(ctx, unavailable, broken, healthy)
+    assert report.scanners.skipped[0].reason == 'password="***"'
+    assert report.scanners.skipped[1].reason == 'scanner broken failed: failed: {"token":"***"}'
+    assert 'config says api_key="***"' in report.limitations
+    assert "CANARY-" not in report.model_dump_json()
+    assert "CANARY-" not in caplog.text
+    assert "Traceback" in caplog.text
+
+
 def test_engine_overwrites_fingerprint_and_drops_bad_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

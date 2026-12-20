@@ -17,23 +17,24 @@ HEADER_VALUE_LIMIT = 200
 
 _HEADER_SECRET = re.compile(r"password|secret|token|credential", re.IGNORECASE)
 _PEM = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+    r"-----BEGIN (?P<key_kind>[A-Z0-9 ]*PRIVATE KEY)-----"
     r".*?"
-    r"-----END [A-Z0-9 ]*PRIVATE KEY-----",
+    r"(?:-----END (?P=key_kind)-----|\Z)",
     re.DOTALL,
 )
 _URL_USERINFO = re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@")
-_BEARER = re.compile(r"(?i)\bBearer\s+\S+")
+_BEARER = re.compile(r"""(?i)\bBearer\s+[^\s"']+""")
 _SENSITIVE_NAME = (
     r"(?<![A-Za-z0-9])"
     r"(?:[A-Za-z0-9]+[_.-])*"
-    r"(?:password|secret|token|credential)"
+    r"(?:password|passphrase|secret|token|credential|(?:api|private|access)[_.-]?key)"
     r"(?:[_.-][A-Za-z0-9]+)*"
     r"(?![A-Za-z0-9])"
 )
 _ASSIGNMENT = re.compile(
-    rf"(?P<prefix>{_SENSITIVE_NAME}\s*[:=]\s*)"
-    rf"(?P<value>\"[^\"]*\"|'[^']*'|\S+)",
+    rf"""(?P<prefix>(?P<key_quote>["']?){_SENSITIVE_NAME}(?P=key_quote)\s*[:=]\s*)"""
+    r"""(?P<value>"(?:\\[\s\S]|[^"\\])*(?:(?P<double_end>")|\\?\Z)"""
+    r"""|'(?:\\[\s\S]|[^'\\])*(?:(?P<single_end>')|\\?\Z)|\S+)""",
     re.IGNORECASE,
 )
 
@@ -145,6 +146,7 @@ def _mask_secrets(text: str) -> str:
 def _mask_assignment(match: re.Match[str]) -> str:
     prefix = match.group("prefix")
     value = match.group("value")
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
-        return f"{prefix}{value[0]}***{value[0]}"
+    if value[0] in {'"', "'"}:
+        closing = match.group("double_end") or match.group("single_end") or ""
+        return f"{prefix}{value[0]}***{closing}"
     return f"{prefix}***"

@@ -442,6 +442,23 @@ def test_two_scans_round_trip_and_revalidate_findings(
         conn.close()
 
 
+def test_history_save_masks_secret_text_from_a_direct_store_caller(tmp_path: Path) -> None:
+    store = _open(tmp_path)
+    finding = _finding()
+    snippet = '{"api_token":"PRIVATE-REPORT-CANARY","label":"keep"}'
+    finding = finding.model_copy(update={
+        "evidence": finding.evidence.model_copy(update={"snippet": snippet}),
+    })
+    report = _report(finding)
+
+    store.save(report, _config())
+
+    saved = store.load(report.scan_id).findings[0]
+    assert saved.fingerprint == finding.fingerprint
+    assert saved.evidence.snippet == '{"api_token":"***","label":"keep"}'
+    assert b"PRIVATE-REPORT-CANARY" not in store.path.read_bytes()
+
+
 def test_duplicate_scan_id_and_corrupt_finding_are_refused(tmp_path: Path) -> None:
     store = _open(tmp_path)
     report = _report(_finding())

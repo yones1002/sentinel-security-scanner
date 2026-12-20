@@ -24,6 +24,7 @@ import os
 import signal
 import subprocess
 import time
+import traceback
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -71,7 +72,7 @@ from sentinel.protocols import (
     ScannerSkip,
     ScanPluginResult,
 )
-from sentinel.redact import redact_finding
+from sentinel.redact import redact_finding, redact_snippet
 
 logger = logging.getLogger(__name__)
 
@@ -455,7 +456,7 @@ def _invoke(
             timed_out = True
         except ScannerError as exc:
             error = exc
-            logger.debug("scanner %s failed", scanner.name, exc_info=True)
+            _debug_scanner_failure(scanner, exc)
         else:
             timed_out = time.monotonic() - started > scanner.timeout_s
         duration_ms = _elapsed_ms(time.monotonic(), started)
@@ -772,7 +773,7 @@ def _first_ignore_reasons(ignores: Sequence[object]) -> dict[str, str]:
     for rule in ignores:
         fingerprint_hex = rule.fingerprint
         if fingerprint_hex not in reasons:
-            reasons[fingerprint_hex] = rule.reason
+            reasons[fingerprint_hex] = redact_snippet(rule.reason, limit=500) or ""
     return reasons
 
 
@@ -880,6 +881,21 @@ def _plugin_skip(scanner: Scanner, skip: ScannerSkip) -> SkippedScanner:
     return SkippedScanner(name=name, reason=reason, failed=skip.failed)
 
 
+def _debug_scanner_failure(scanner: Scanner, exc: ScannerError) -> None:
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
+    # A full exception traceback includes both the raw tool message and
+    # source lines. Keep frame locations only, with no tool-controlled text.
+    frames = [
+        f"{Path(frame.f_code.co_filename).name}:{lineno} in {frame.f_code.co_name}"
+        for frame, lineno in traceback.walk_tb(exc.__traceback__)
+    ]
+    logger.debug(
+        "scanner %s failed (%s)\nTraceback (frames only):\n%s",
+        scanner.name, type(exc).__name__, "\n".join(frames[-8:]),
+    )
+
+
 def _scanner_failure(scanner: Scanner, exc: ScannerError) -> str:
     detail = _one_line(str(exc), fallback=type(exc).__name__)
     return f"scanner {scanner.name} failed: {detail}"
@@ -887,9 +903,8 @@ def _scanner_failure(scanner: Scanner, exc: ScannerError) -> str:
 
 def _one_line(text: str, *, fallback: str) -> str:
     raw = text.splitlines()[0] if text else ""
-    cleaned = "".join(char for char in raw if char.isprintable()).strip()
-    if len(cleaned) > 300:
-        cleaned = cleaned[:300]
+    masked = redact_snippet(raw, limit=300) or ""
+    cleaned = "".join(char for char in masked if char.isprintable()).strip()
     return cleaned or fallback
 
 

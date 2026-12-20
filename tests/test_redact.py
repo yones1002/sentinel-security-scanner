@@ -110,6 +110,33 @@ def test_structural_secrets_are_masked() -> None:
     assert redact_snippet(url) == "postgres://***@localhost/db"
     assert redact_snippet(bearer) == "Authorization: Bearer ***"
     assert SECRET not in (redact_snippet(bearer) or "")
+    assert redact_snippet("Authorization: Bearer CANARY-A,CANARY-B") == "Authorization: Bearer ***"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('{"api_token":"CANARY-QUOTED","label":"keep"}',
+         '{"api_token":"***","label":"keep"}'),
+        ("{'api-key': 'CANARY-API-KEY', 'label': 'keep'}",
+         "{'api-key': '***', 'label': 'keep'}"),
+        (r'password = "part\"CANARY-ESCAPED"; keep = true',
+         'password = "***"; keep = true'),
+        ('client_secret = "CANARY-TRUNCATED and the excerpt ends',
+         'client_secret = "***'),
+        ('prefix\n-----BEGIN OPENSSH PRIVATE KEY-----\nCANARY-PEM\ntruncated',
+         "prefix\n***"),
+        ('{"authorization":"Bearer CANARY-HEADER","label":"keep"}',
+         '{"authorization":"Bearer ***","label":"keep"}'),
+    ],
+)
+def test_structured_and_truncated_secrets_do_not_escape_redaction(
+    text: str, expected: str,
+) -> None:
+    masked = redact_snippet(text)
+    assert masked == expected
+    assert "CANARY-" not in masked
+    assert redact_snippet(masked) == masked
 
 
 def test_empty_and_none_snippets_stay_distinct() -> None:

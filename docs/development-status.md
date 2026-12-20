@@ -10,7 +10,9 @@ Updated 2026-12-20. This is a snapshot, not a substitute for the
   consolidated defensive fixes.
 - The follow-up local branch `fix/history-preparation-race` starts from that
   merged commit. It serializes history creation and schema preparation and
-  reads a saved report and its findings from one SQLite snapshot.
+  reads a saved report and its findings from one SQLite snapshot. New finding
+  records also apply redaction at the storage boundary; this does not
+  rewrite existing history.
 - Regression tests use temporary databases only. They exercise simultaneous
   new and legacy opens, lock contention across processes, and a saved report
   read during pruning.

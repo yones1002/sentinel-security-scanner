@@ -11,6 +11,8 @@ Version `0.1.0` is reserved for the completed milestone 1 static preview describ
 - Keep history listing read-only and prevent report output from replacing SQLite history sidecars.
 - Serialize concurrent SQLite history initialization and migration so one process cannot discard another's pending database copy.
 - Load a saved report from one SQLite snapshot so a concurrent prune cannot produce incomplete findings.
+- Redact quoted secret assignments, escaped and truncated excerpts, and finding text written directly to history.
+- Mask likely secrets in scanner diagnostics and omit raw scanner exception text and source lines from debug tracebacks.
 
 ### Added
 

@@ -33,7 +33,7 @@ from sentinel.models import (
     SkippedScanner,
     Totals,
 )
-from sentinel.redact import redact_snippet
+from sentinel.redact import redact_finding, redact_snippet
 
 CURRENT_VERSION = 2
 REPORT_SCHEMA_VERSION = "1.0"
@@ -679,7 +679,7 @@ def _insert_scan(conn: sqlite3.Connection, report: ScanReport, config: ScanConfi
                 finding.fingerprint,
                 finding.severity.value,
                 finding.kind.value,
-                finding.model_dump_json(),
+                redact_finding(finding).model_dump_json(),
             )
             for finding in report.findings
         ],
