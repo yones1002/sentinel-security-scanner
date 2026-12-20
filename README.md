@@ -10,6 +10,8 @@ Sentinel is a local defensive security scanner for project trees the operator ow
 - `sentinel scan PATH` runs a static scan and prints Markdown by default. `--format json`, `--output PATH`, `--fail-on SEVERITY`, and `--strict-tools` are supported.
 - `sentinel scan PATH --history` saves the scan in local SQLite history. `sentinel scan PATH --compare SCAN_ID` compares the new report with a stored baseline.
 - `sentinel report --scan-id ID` loads a stored report. `--compare OTHER_ID`, `--format json`, and `--output PATH` are supported.
+- `sentinel history list` prints stored scan IDs, UTC start times, targets, and finding counts.
+- `sentinel history prune --older-than DAYS` permanently deletes stored scans (and their findings) strictly older than the requested age. It does not modify scanned projects.
 
 `--dynamic`, `--all`, and `--url` do not perform a scan in this build. The Jinja2 HTML renderer exists and produces an offline report with escaping and no external assets or network dependency, but **`--format html` is not yet available through the CLI**. The [example HTML report](docs/examples/monorepo-report.html) comes from an actual synthetic fixture scan.
 

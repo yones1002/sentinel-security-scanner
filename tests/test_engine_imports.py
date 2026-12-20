@@ -102,3 +102,18 @@ def test_importing_the_engine_does_not_load_docker() -> None:
     import sentinel.engine  # noqa: F401
 
     assert "docker" not in sys.modules
+
+
+def test_explainer_is_a_protocol_only() -> None:
+    from sentinel.protocols import Explainer
+
+    assert callable(Explainer.explain)
+    for filename in ("engine.py", "registry.py"):
+        source = (SRC / filename).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        assert not any(
+            (isinstance(node, ast.Name) and node.id == "Explainer")
+            or (isinstance(node, ast.Attribute) and node.attr == "explain")
+            for node in ast.walk(tree)
+        )
+        assert not any(name.endswith(".Explainer") for name in _modules(SRC / filename))

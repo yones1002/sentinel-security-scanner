@@ -1705,7 +1705,7 @@ Mutual exclusion: `PATH` versus `--url`. `--static` versus `--dynamic` versus `-
 
 `--start-cmd` is variadic. Arguments that start with `-` must follow a `--` separator, as in the start-allowlist section. Without the separator, Typer treats them as Sentinel flags and the command is a usage error, exit 1.
 
-`sentinel history list` and `sentinel history prune` are milestone 6. Before that they exit 1 with `history maintenance is not in this build (milestone 6)`.
+`sentinel history list` prints stored metadata, newest first. `sentinel history prune --older-than DAYS` deletes scans strictly before the UTC cutoff and cascades to their findings. Prune uses a single SQLite writer transaction so it cannot overwrite another scan save with an older snapshot. Schema migrations continue to use copy-and-replace. Neither command creates a missing history database.
 
 #### URL parsing
 
@@ -2328,7 +2328,7 @@ Ordered, independently reviewable pull requests. Each PR is tagged with its mile
 - **Milestone:** 6
 - **Files:** `src/sentinel/cli.py`, `src/sentinel/history/store.py`, `tests/test_history_prune.py`.
 - **Depends on:** PR 12, PR 29.
-- **Description:** `sentinel history list` prints `scan_id`, `started_at`, `target`, and finding count. `sentinel history prune --older-than DAYS` deletes older scans inside the copy-and-replace procedure. Before this PR the commands exit 1.
+- **Description:** `sentinel history list` prints `scan_id`, `started_at`, `target`, and finding count. `sentinel history prune --older-than DAYS` deletes older scans and their findings in one SQLite writer transaction. Schema migrations still use copy-and-replace.
 
 ### PR 33 — Changelog and release notes
 

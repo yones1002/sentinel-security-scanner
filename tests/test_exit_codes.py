@@ -148,7 +148,7 @@ def test_static_scan_writes_markdown_and_json(tmp_path: Path) -> None:
     assert '"scan_id"' in rendered.stdout
 
 
-def test_html_history_maintenance_and_unknown_report_exit_1(
+def test_html_unknown_report_and_empty_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _block_scan(monkeypatch)
@@ -161,8 +161,9 @@ def test_html_history_maintenance_and_unknown_report_exit_1(
     assert "unknown scan_id: 00000000-0000-4000-8000-000000000001" in report.stderr
     assert not (tmp_path / "xdg").exists()
     listed = runner.invoke(app, ["history", "list"])
-    assert listed.exit_code == 1
-    assert "history maintenance is not in this build (milestone 6)" in listed.stderr
+    assert listed.exit_code == 0
+    assert listed.stdout == "scan_id\tstarted_at\ttarget\tfinding_count\n"
+    assert not (tmp_path / "xdg").exists()
     unknown = runner.invoke(app, ["scan", "--format", "xml", str(tmp_path)])
     assert unknown.exit_code == 1
     assert "unknown format: xml" in unknown.stderr
@@ -396,13 +397,16 @@ def test_in_repo_config_cannot_widen_the_scan(tmp_path: Path) -> None:
     assert "laravel" not in result.stdout
 
 
-def test_history_prune_and_cap_limitations() -> None:
+def test_history_prune_rejects_missing_or_nonpositive_age() -> None:
     pruned = runner.invoke(app, ["history", "prune"])
     assert pruned.exit_code == 1
-    assert "history maintenance is not in this build (milestone 6)" in pruned.stderr
-    aged = runner.invoke(app, ["history", "prune", "--older-than", "30"])
+    assert "--older-than" in pruned.stderr
+    aged = runner.invoke(app, ["history", "prune", "--older-than", "0"])
     assert aged.exit_code == 1
-    assert "history maintenance is not in this build (milestone 6)" in aged.stderr
+    assert "--older-than" in aged.stderr
+
+
+def test_cap_limitations() -> None:
     assert not _nested_unreadable(
         ["detection stopped: file cap 2 reached; results are incomplete"]
     )
