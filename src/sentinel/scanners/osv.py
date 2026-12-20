@@ -58,6 +58,9 @@ NOFOLLOW_REASON = (
     "and this osv-scanner build has no no-follow flag"
 )
 DATABASE_FALLBACK_REASON = "osv-scanner database could not be reached"
+OFFLINE_UNSUPPORTED_REASON = "installed osv-scanner does not support full --offline mode"
+OFFLINE_LIMITATION = "osv-scanner used the operator's local database; results depend on its freshness"
+_OFFLINE_DB_ENV = "OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY"
 MISSING_PATH_REASON = "osv result dropped, missing source path"
 MISSING_PACKAGE_REASON = "osv result dropped, missing package coordinate"
 MISSING_ID_REASON = "osv result dropped, missing advisory id"
@@ -155,6 +158,8 @@ class OsvScanner:
                 "--config",
                 str(override),
             ]
+            if ctx.config.osv_offline_db is not None:
+                argv.append("--offline")
             if plan.nofollow is not None:
                 argv.append(plan.nofollow)
             completed = _spawn(argv, ctx, timeout=self.timeout_s)
@@ -173,6 +178,8 @@ class OsvScanner:
                 skips=(ScannerSkip(self.name, NON_JSON_REASON, True),),
             )
         findings, limitations = _findings_from_document(parsed, Path(ctx.target))
+        if ctx.config.osv_offline_db is not None:
+            limitations.append(OFFLINE_LIMITATION)
         return ScanPluginResult(findings=tuple(findings), limitations=tuple(limitations))
 
     def _plan(self, ctx: ScanContext) -> _Plan:
@@ -196,6 +203,8 @@ def _build_plan(ctx: ScanContext) -> _Plan:
     if ctx.target is None:
         return _Plan(True, False, None, tool_version=version, binary=binary)
     entries = _option_entries(_help_text(binary, ctx))
+    if ctx.config.osv_offline_db is not None and not any(flag == "--offline" for flag, _ in entries):
+        return _Plan(False, False, OFFLINE_UNSUPPORTED_REASON, tool_version=version)
     toml_present, outside = _inspect_tree(Path(ctx.target), ctx.config.detect)
     if not any(token == "--config" for token, _text in entries):
         reason = TOML_REASON if toml_present else NO_CONFIG_REASON
@@ -569,12 +578,15 @@ def _help_text(binary: str, ctx: ScanContext) -> str:
 def _spawn(argv: list[str], ctx: ScanContext, *, timeout: int) -> subprocess.CompletedProcess[bytes]:
     """Start one session leader and wait. A timeout kills the group and escapes."""
 
+    env = tool_env(ctx)
+    if "--offline" in argv and ctx.config.osv_offline_db is not None:
+        env[_OFFLINE_DB_ENV] = str(ctx.config.osv_offline_db)
     process = subprocess.Popen(
         argv,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=ctx.work_dir,
-        env=tool_env(ctx),
+        env=env,
         start_new_session=True,
     )
     remember_group(process.pid)

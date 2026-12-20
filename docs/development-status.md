@@ -58,9 +58,13 @@ Updated 2026-12-20. This is a snapshot, not a substitute for the
   The offline run recorded the fixture finding. Semgrep version checking and
   telemetry are disabled by the adapter; tool errors and skips now retain
   their actual status in the invocation row.
-- The same installed CLI correctly refused installed Trivy 0.77.0: this
-  project's validated version remains 0.76.2. An actual Trivy run at that pin
-  and an OSV dependency audit with a working database are still unverified.
+- Trivy 0.77.0 is still refused. The official Trivy 0.76.2 archive matched
+  its published digest, and the isolated installed CLI reported two
+  misconfiguration findings in a synthetic Dockerfile using that version.
+- OSV-Scanner 2.7.1 reported one synthetic advisory from an operator-supplied
+  local cache in the offline fixture. An empty cache produced a failed
+  scanner status and no OSV findings. This does not certify a real project,
+  live advisory coverage, or database freshness.
 - CI now calls the same distribution verifier on both Python versions.
   This branch has not been pushed, so these are local results, not
   a successful GitHub Actions run or a published release.

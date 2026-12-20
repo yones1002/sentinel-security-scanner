@@ -176,6 +176,34 @@ def test_scan_refuses_untrusted_or_unusable_semgrep_rules(
     assert expected in result.stderr
 
 
+@pytest.mark.parametrize("inside", [False, True], ids=["external", "in-project"])
+def test_scan_accepts_only_an_external_osv_offline_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inside: bool,
+) -> None:
+    target = tmp_path / "fixture"
+    target.mkdir()
+    cache = (target if inside else tmp_path) / "offline-db"
+    cache.mkdir()
+    seen: list[Path | None] = []
+
+    def capture(*args, **kwargs):
+        loaded = load_scan_config(*args, **kwargs)
+        seen.append(loaded.config.osv_offline_db)
+        return loaded
+
+    monkeypatch.setattr("sentinel.cli.load_scan_config", capture)
+    monkeypatch.setattr("sentinel.cli.builtin_scanners", lambda: (SurfaceScanner(),))
+    _block_network(monkeypatch)
+    result = runner.invoke(app, ["scan", str(target), "--osv-offline-db", str(cache)])
+    if inside:
+        assert result.exit_code == 1
+        assert "outside the scan target" in result.stderr
+        assert seen == []
+    else:
+        assert result.exit_code == 0, result.stderr
+        assert seen == [cache]
+
+
 def test_dynamic_without_authorization_exits_4(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -32,6 +32,13 @@ python -m pip install ".[html]"
 
 Semgrep, OSV-Scanner, Trivy, and Bandit are optional **external binaries**, not Python dependencies of Sentinel. Semgrep also needs a local ruleset. Supply your own file outside the target with `sentinel scan PATH --semgrep-config /path/to/local-rules.yml`. Rules are not enabled automatically. An unavailable or skipped tool reduces actual scan coverage; inspect each report's executed scanners, skipped scanners, and limitations. `--strict-tools` makes selected tool failures affect the exit code. The built-in surface scanner still works without those binaries.
 
+For OSV-Scanner, opt into the tool's full offline mode with
+`sentinel scan PATH --osv-offline-db /path/to/osv-cache`. The cache must be
+outside the target and already contain the applicable
+[OSV offline database](https://google.github.io/osv-scanner/usage/offline-mode/).
+This option does not download a database or fall back to online scanning.
+It applies to OSV-Scanner only, not the network policy of other tools.
+
 ## Design support matrix
 
 This is the design-contract matrix from [the architecture](docs/sentinel-architecture.md#support-matrix), copied also to [supported technologies](docs/supported-tech.md). Its status words describe planned coverage and do not say that the checks are available today. Universal checks are listed separately from framework-specific analyzers:

@@ -22,6 +22,8 @@ Version `0.1.0` is reserved for the completed milestone 1 static preview describ
 - Report failures and skips from static scanner adapters instead of labeling every attempted scan as successful.
 - Expose the documented opt-in `--semgrep-config` flag for an operator-owned local rules file outside the scan target. Disable Semgrep network version checks and telemetry on both probe and scan.
 
+- Add opt-in full offline OSV-Scanner with an explicit external local cache, without an online fallback.
+
 ### Added
 
 - Local scan history listing and explicit age-based pruning. Prune deletes old

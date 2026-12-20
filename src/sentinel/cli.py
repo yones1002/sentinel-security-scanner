@@ -143,6 +143,9 @@ def scan_command(
     semgrep_config: Annotated[
         Path | None, typer.Option("--semgrep-config", help="Operator-owned local rules file."),
     ] = None,
+    osv_offline_db: Annotated[
+        Path | None, typer.Option("--osv-offline-db", help="Operator-owned OSV database cache."),
+    ] = None,
     history: Annotated[bool, typer.Option("--history")] = False,
     compare: Annotated[str | None, typer.Option("--compare")] = None,
     authorized: Annotated[bool, typer.Option("--authorized")] = False,
@@ -162,6 +165,7 @@ def scan_command(
             strict_tools=strict_tools,
             config=config,
             semgrep_config=semgrep_config,
+            osv_offline_db=osv_offline_db,
             history=history,
             compare=compare,
             authorized=authorized,
@@ -318,6 +322,21 @@ def _local_semgrep_rules(config: Path | None, target: Path | None) -> Path | Non
     return rules
 
 
+def _local_osv_cache(cache: Path | None, target: Path | None) -> Path | None:
+    if cache is None:
+        return None
+    try:
+        location = cache.resolve()
+        readable = location.is_dir() and os.access(location, os.R_OK | os.X_OK)
+    except (OSError, RuntimeError) as exc:
+        raise UsageError("--osv-offline-db requires a readable local directory") from exc
+    if not readable:
+        raise UsageError("--osv-offline-db requires a readable local directory")
+    if target is not None and location.is_relative_to(target):
+        raise UsageError("--osv-offline-db must be outside the scan target")
+    return location
+
+
 def _scan(
     path: Path | None,
     *,
@@ -331,6 +350,7 @@ def _scan(
     strict_tools: bool,
     config: Path | None,
     semgrep_config: Path | None,
+    osv_offline_db: Path | None,
     history: bool,
     compare: str | None,
     authorized: bool,
@@ -362,6 +382,7 @@ def _scan(
         config,
         target=path,
         semgrep_config=rule_file,
+        osv_offline_db=_local_osv_cache(osv_offline_db, path),
         attested=authorized,
         fail_on=fail_on,
         strict_tools=strict_tools,
