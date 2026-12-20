@@ -2,13 +2,13 @@
 
 Static scans call the engine and the registered renderers. Dynamic mode,
 URL mode, and HTML stop here, before any socket. ``--history`` stores the
-finished scan. ``report --scan-id`` reads that scan back. History list,
-prune, and compare stay refused.
+finished scan. ``report --scan-id`` reads that scan back.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import json
 import tempfile
 import uuid
 from collections.abc import Callable
@@ -51,7 +51,7 @@ plugins_app = typer.Typer(
 )
 history_app = typer.Typer(
     name="history",
-    help="History maintenance is a later milestone.",
+    help="List or prune stored scans.",
     no_args_is_help=True,
     add_completion=False,
     rich_markup_mode=None,
@@ -72,7 +72,6 @@ _AUTH_REQUIRED = (
     "dynamic scanning requires --authorized; "
     "refusing before any network or container operation"
 )
-_HISTORY_MAINTENANCE = "history maintenance is not in this build (milestone 6)"
 _HTML_UNAVAILABLE = "html format is not in this build (milestone 3)"
 _URL_USERINFO = "URL must not contain a backslash or userinfo"
 _URL_SCHEME = "URL scheme must be http or https"
@@ -179,17 +178,31 @@ def report_command(
 
 @history_app.command(name="list")
 def history_list_command() -> None:
-    """List stored scans. Maintenance is a later milestone."""
-    _finish(lambda: (_refuse(_HISTORY_MAINTENANCE)))
+    """List stored scans, newest first."""
+    _finish(_list_history)
 
 
 @history_app.command(name="prune")
 def history_prune_command(
-    older_than: Annotated[int | None, typer.Option("--older-than")] = None,
+    older_than: Annotated[int, typer.Option("--older-than", min=1)],
 ) -> None:
-    """Delete old scans. Maintenance is a later milestone."""
-    del older_than
-    _finish(lambda: (_refuse(_HISTORY_MAINTENANCE)))
+    """Delete scans strictly older than the given number of days."""
+    _finish(lambda: _prune_history(older_than))
+
+
+def _list_history() -> int:
+    scans = open_history(create=False).list_scans()
+    typer.echo("scan_id\tstarted_at\ttarget\tfinding_count")
+    for scan in scans:
+        target = json.dumps(scan.target, ensure_ascii=False)
+        typer.echo(f"{scan.scan_id}\t{scan.started_at.isoformat()}\t{target}\t{scan.finding_count}")
+    return 0
+
+
+def _prune_history(older_than: int) -> int:
+    count = open_history(create=False).prune(older_than)
+    typer.echo(f"Pruned {count} scan(s).")
+    return 0
 
 
 def _finish(action: Callable[[], int]) -> None:
