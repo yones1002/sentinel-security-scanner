@@ -49,7 +49,9 @@ def test_never_follows_a_report_output_symlink(tmp_path: Path) -> None:
     assert target.read_text(encoding="utf-8") == "keep"
 
 
-@pytest.mark.parametrize("suffix", ["", ".next", "-journal", "-wal", "-shm"])
+@pytest.mark.parametrize(
+    "suffix", ["", ".next", "-journal", "-wal", "-shm", ".next-journal", ".prepare-lock"],
+)
 def test_reports_do_not_replace_history_database_family(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str,
 ) -> None:

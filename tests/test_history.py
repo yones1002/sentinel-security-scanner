@@ -7,9 +7,13 @@ import json
 import os
 import sqlite3
 import stat
+import subprocess
+import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from threading import Event, current_thread
 
 import pytest
 from typer.testing import CliRunner
@@ -24,6 +28,7 @@ from sentinel.config import (
 )
 from sentinel.engine import BANDIT_DISABLED_REASON, run_scan
 from sentinel.errors import ScanFailure, UsageError
+from sentinel.history import store as history_store
 from sentinel.history.store import (
     CURRENT_VERSION,
     REPORT_SCHEMA_VERSION,
@@ -578,6 +583,92 @@ def test_version_0_migrates_by_copy_and_replace(
         conn.close()
 
 
+@pytest.mark.parametrize("legacy", [False, True], ids=["new", "legacy"])
+def test_concurrent_preparation_keeps_the_pending_copy_and_all_scans(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool,
+) -> None:
+    path = tmp_path / "sentinel" / "history.db"
+    previous = _report(_finding(title="Keep existing scan"))
+    if legacy:
+        _version0(path, previous)
+    first, second = (_report(_finding(title=title)) for title in ("First", "Second"))
+    pending = path.with_suffix(".db.next")
+    first_paused = Event()
+    resume = Event()
+    second_started = Event()
+    sync = history_store._fsync_file
+
+    def pause_before_replace(candidate: Path) -> None:
+        if candidate == pending and not first_paused.is_set():
+            first_paused.set()
+            assert resume.wait(timeout=5), "test did not release the first preparation"
+        sync(candidate)
+
+    def open_and_save(report: ScanReport, started: Event | None = None) -> None:
+        if started is not None:
+            started.set()
+        open_history(path).save(report, _config())
+
+    monkeypatch.setattr(history_store, "_fsync_file", pause_before_replace)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        one = pool.submit(open_and_save, first)
+        try:
+            assert first_paused.wait(timeout=3)
+            before = pending.read_bytes()
+            two = pool.submit(open_and_save, second, second_started)
+            assert second_started.wait(timeout=3)
+            with pytest.raises(TimeoutError):
+                two.result(timeout=0.25)
+            assert pending.read_bytes() == before
+        finally:
+            resume.set()
+        one.result(timeout=5)
+        two.result(timeout=5)
+
+    expected = {first.scan_id, second.scan_id}
+    if legacy:
+        expected.add(previous.scan_id)
+    assert {row.scan_id for row in open_history(path).list_scans()} == expected
+    assert not pending.exists()
+
+
+def test_history_preparation_timeout_is_safe_across_processes(tmp_path: Path) -> None:
+    path = tmp_path / "sentinel" / "history.db"
+    report = _report(_finding())
+    _version0(path, report)
+    original = path.read_bytes()
+    pending = path.with_suffix(".db.next")
+    pending.write_bytes(b"pending recovery file")
+    lock = sqlite3.connect(path.with_suffix(".db.prepare-lock"), isolation_level=None)
+    script = """
+from pathlib import Path
+import sys
+from sentinel.errors import ScanFailure
+from sentinel.history import store
+store._PREPARATION_TIMEOUT_S = 0.05
+try:
+    store.open_history(Path(sys.argv[1]))
+except ScanFailure as exc:
+    print(exc, file=sys.stderr)
+    raise SystemExit(2)
+"""
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    try:
+        lock.execute("BEGIN IMMEDIATE")
+        child = subprocess.run(
+            [sys.executable, "-c", script, str(path)],
+            capture_output=True, text=True, timeout=5, env=env, check=False,
+        )
+        assert child.returncode == 2
+        assert child.stderr.strip() == "history preparation is busy; try again"
+        assert pending.read_bytes() == b"pending recovery file"
+        assert path.read_bytes() == original
+    finally:
+        lock.close()
+    assert open_history(path).load(report.scan_id) == report
+    assert not pending.exists()
+
+
 def test_failed_replace_keeps_the_original_and_the_next_open_retries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -767,6 +858,7 @@ def test_history_list_does_not_migrate_or_remove_a_pending_copy(
     assert pending.read_bytes() == b"keep pending migration copy"
     assert path.read_bytes() == initial_bytes
     assert stat.S_IMODE(path.stat().st_mode) == initial_mode
+    assert not path.with_suffix(".db.prepare-lock").exists()
 
 
 def test_history_prune_uses_absolute_cutoff_and_cascades(tmp_path: Path) -> None:
@@ -790,6 +882,64 @@ def test_history_prune_uses_absolute_cutoff_and_cascades(tmp_path: Path) -> None
         } == {scan.scan_id for scan in scans[1:]}
     finally:
         conn.close()
+
+
+def test_loading_a_report_keeps_one_snapshot_while_prune_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _open(tmp_path)
+    report = _report(_finding())
+    store.save(report, _config())
+    reader_between_queries = Event()
+    allow_findings_query = Event()
+    prune_has_selected_rows = Event()
+    connect = store.connect
+    stale = history_store._stale_ids
+
+    class PausedReader:
+        def __init__(self, connection: sqlite3.Connection) -> None:
+            self.connection = connection
+
+        def execute(self, query: str, params: tuple[str, ...] = ()) -> sqlite3.Cursor:
+            if "SELECT fingerprint, severity" in query:
+                reader_between_queries.set()
+                assert allow_findings_query.wait(timeout=5)
+            return self.connection.execute(query, params)
+
+        def close(self) -> None:
+            self.connection.close()
+
+    def connect_for_test() -> sqlite3.Connection | PausedReader:
+        connection = connect()
+        if current_thread().name.startswith("history-reader"):
+            return PausedReader(connection)
+        return connection
+
+    def stale_for_test(conn: sqlite3.Connection, cutoff: datetime) -> list[tuple[str]]:
+        result = stale(conn, cutoff)
+        prune_has_selected_rows.set()
+        return result
+
+    monkeypatch.setattr(store, "connect", connect_for_test)
+    monkeypatch.setattr(history_store, "_stale_ids", stale_for_test)
+    with (
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="history-reader") as reader,
+        ThreadPoolExecutor(max_workers=1) as writer,
+    ):
+        reading = reader.submit(store.load, report.scan_id)
+        try:
+            assert reader_between_queries.wait(timeout=3)
+            pruning = writer.submit(store.prune, 1, now=report.started_at + timedelta(days=2))
+            assert prune_has_selected_rows.wait(timeout=3)
+            with pytest.raises(TimeoutError):
+                pruning.result(timeout=0.25)
+        finally:
+            allow_findings_query.set()
+        assert reading.result(timeout=5) == report
+        assert pruning.result(timeout=5) == 1
+
+    with pytest.raises(UsageError, match="unknown scan_id"):
+        store.load(report.scan_id)
 
 
 def test_prune_rolls_back_if_a_stored_timestamp_is_invalid(tmp_path: Path) -> None:

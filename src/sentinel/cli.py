@@ -28,7 +28,13 @@ from sentinel.detect import apply_external_components, detect
 from sentinel.engine import run_scan
 from sentinel.errors import AuthorizationError, ExitCode, ScanFailure, UsageError
 from sentinel.history.compare import compare_reports, comparison_limitations
-from sentinel.history.store import default_history_path, list_history, open_history, preview_prune
+from sentinel.history.store import (
+    HISTORY_FILE_SUFFIXES,
+    default_history_path,
+    list_history,
+    open_history,
+    preview_prune,
+)
 from sentinel.models import Finding, ScanReport
 from sentinel.protocols import ReportRenderer, ScanContext, ScanMode
 from sentinel.registry import builtin_scanners, renderers
@@ -411,7 +417,7 @@ def _write_report(rendered: str, output: Path | None) -> None:
         # SQLite can use these sibling files during recovery or migration.
         for base in (history.parent.resolve() / history.name, history.resolve()):
             if destination.parent == base.parent and destination.name in {
-                base.name + suffix for suffix in ("", ".next", "-journal", "-wal", "-shm")
+                base.name + suffix for suffix in HISTORY_FILE_SUFFIXES
             }:
                 raise ScanFailure(f"could not write report to {output}: reserved history database")
         # A failed write leaves an existing report intact.

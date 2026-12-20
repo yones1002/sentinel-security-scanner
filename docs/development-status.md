@@ -6,16 +6,14 @@ Updated 2026-12-20. This is a snapshot, not a substitute for the
 
 ## Git and scope
 
-- GitHub `develop`: `8b6e48e` at the last read-only check.
-- Local `develop`: `534bb8d`, the uncertain-resource cleanup change.
-- Last reviewed implementation: `303aa4e`, on the local
-  `fix/pr22-shutdown-cleanup` branch. Neither local fix is published.
-- The consolidated integration change also includes the local storage fixes
-  (`96327c5`) and cache ignore (`dcdf26c`). The history list is read-only,
-  and report exports cannot replace the SQLite history database or its
-  journal, recovery, or migration files.
-- The integration starts at GitHub's `develop` tip and does not include the
-  generated cache from the local development commit.
+- GitHub `develop`: `2f8a224` (merge of PR #27), which contains the
+  consolidated defensive fixes.
+- The follow-up local branch `fix/history-preparation-race` starts from that
+  merged commit. It serializes history creation and schema preparation and
+  reads a saved report and its findings from one SQLite snapshot.
+- Regression tests use temporary databases only. They exercise simultaneous
+  new and legacy opens, lock contention across processes, and a saved report
+  read during pruning.
 
 ## Verified capabilities
 
@@ -42,8 +40,8 @@ Updated 2026-12-20. This is a snapshot, not a substitute for the
 
 ## Next step
 
-The shutdown fix is on a local branch awaiting owner integration. The
-architecture sequences the rest of M4–M6 behind earlier work. Keep the CLI
+The shutdown fix is integrated in PR #27. The architecture sequences the
+rest of M4–M6 behind earlier work. Keep the CLI
 static-only until a supported design and acceptance tests exist. Offline
 reporting and other independent defensive work should stay separate from
 any new live-target capability.

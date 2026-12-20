@@ -9,6 +9,8 @@ Version `0.1.0` is reserved for the completed milestone 1 static preview describ
 ## [Unreleased]
 
 - Keep history listing read-only and prevent report output from replacing SQLite history sidecars.
+- Serialize concurrent SQLite history initialization and migration so one process cannot discard another's pending database copy.
+- Load a saved report from one SQLite snapshot so a concurrent prune cannot produce incomplete findings.
 
 ### Added
 

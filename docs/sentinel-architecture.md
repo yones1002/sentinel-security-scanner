@@ -1705,7 +1705,7 @@ Mutual exclusion: `PATH` versus `--url`. `--static` versus `--dynamic` versus `-
 
 `--start-cmd` is variadic. Arguments that start with `-` must follow a `--` separator, as in the start-allowlist section. Without the separator, Typer treats them as Sentinel flags and the command is a usage error, exit 1.
 
-`sentinel history list` prints stored metadata, newest first. `sentinel history prune --older-than DAYS` deletes scans strictly before the UTC cutoff and cascades to their findings. Prune uses a single SQLite writer transaction so it cannot overwrite another scan save with an older snapshot. Schema migrations continue to use copy-and-replace. Neither command creates a missing history database. Listing is read-only and does not migrate the database or remove a pending migration copy.
+`sentinel history list` prints stored metadata, newest first. `sentinel history prune --older-than DAYS` deletes scans strictly before the UTC cutoff and cascades to their findings. Prune uses a single SQLite writer transaction so it cannot overwrite another scan save with an older snapshot. Schema migrations continue to use copy-and-replace. Neither command creates a missing history database. Listing is read-only and does not migrate the database or remove a pending migration copy. Loading a saved report reads the scan row and findings in one snapshot, including when a concurrent prune runs.
 
 #### URL parsing
 
@@ -1886,7 +1886,7 @@ CREATE INDEX idx_findings_scan_severity ON findings(scan_id, severity);
 
 `finding_json` is the authoritative document and must re-validate as `Finding` on read. The extra columns exist so a diff does not parse every JSON document to filter. `schema_version` on `scans` is the report schema, currently `1.0`. `schema_migrations.version` is the SQL migration number, starting at 1.
 
-Migrations are forward-only and use copy-and-replace, not an in-place transaction. Write the migrated database to `history.db.next` in the same directory, flush, then `os.replace` it over `history.db`. If the process dies first, the original file is unchanged and the older binary can still open it. If `history.db.next` is left behind, the next open deletes it without applying it. If the file's migration version is newer than the binary, refuse to open it with exit 2. Do not guess a down migration.
+Migrations are forward-only and use copy-and-replace, not an in-place transaction. Write the migrated database to `history.db.next` in the same directory, flush, then `os.replace` it over `history.db`. If the process dies first, the original file is unchanged and the older binary can still open it. If `history.db.next` is left behind, the next open deletes it without applying it. Initialization, stale-copy cleanup, and migration are serialized by a bounded SQLite writer lock on the stable sibling `history.db.prepare-lock`, never on the file being replaced. Opening an absent history without creation and listing or previewing history do not acquire that lock. The protocol coordinates clients of this build; do not run older builds concurrently against a migrating history. If the file's migration version is newer than the binary, refuse to open it with exit 2. Do not guess a down migration.
 
 Compare algorithm in `history/compare.py`:
 

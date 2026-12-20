@@ -11,6 +11,9 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,6 +37,13 @@ from sentinel.redact import redact_snippet
 
 CURRENT_VERSION = 2
 REPORT_SCHEMA_VERSION = "1.0"
+_PREPARATION_LOCK_SUFFIX = ".prepare-lock"
+_PREPARATION_TIMEOUT_S = 5.0
+HISTORY_FILE_SUFFIXES = tuple(
+    stem + suffix
+    for stem in ("", ".next", _PREPARATION_LOCK_SUFFIX)
+    for suffix in ("", "-journal", "-wal", "-shm")
+)
 # Same sentence as the engine. This module does not import the engine.
 _BANDIT_DISABLED_REASON = "bandit disabled because semgrep ran"
 
@@ -279,6 +289,8 @@ class HistoryStore:
         conn = self.connect()
         try:
             try:
+                # A concurrent prune must not separate these two reads.
+                conn.execute("BEGIN")
                 row = conn.execute(
                     "SELECT * FROM scans WHERE scan_id = ?",
                     (scan_id,),
@@ -328,8 +340,13 @@ class HistoryStore:
         return len(stale)
 
     def _prepare(self) -> None:
-        if self.path.exists() or self._create:
-            _ensure_directory(self.path.parent)
+        if not self.path.exists() and not self._create:
+            return
+        _ensure_directory(self.path.parent)
+        with _preparation_lock(self.path):
+            self._prepare_locked()
+
+    def _prepare_locked(self) -> None:
         _delete_file(self.next_path)
         if not self.path.exists():
             if not self._create:
@@ -418,6 +435,41 @@ def config_document(config: ScanConfig) -> dict[str, object]:
     if set(document) != set(_CONFIG_KEYS):
         raise ScanFailure("history database could not be written")
     return document
+
+
+@contextmanager
+def _preparation_lock(path: Path) -> Iterator[None]:
+    """Serialize copy-and-replace on a stable sibling, not the replaced database."""
+    lock_path = path.with_name(path.name + _PREPARATION_LOCK_SUFFIX)
+    try:
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(fd)
+        if not stat.S_ISREG(lock_path.lstat().st_mode):
+            raise ScanFailure("history preparation lock is not a regular file")
+        conn = sqlite3.connect(
+            lock_path.resolve().as_uri() + "?mode=rw", uri=True,
+            timeout=_PREPARATION_TIMEOUT_S, isolation_level=None,
+        )
+    except (OSError, sqlite3.Error) as exc:
+        raise ScanFailure("history preparation lock could not be opened") from exc
+
+    try:
+        try:
+            # The SQLite writer lock is cross-process. This transaction never
+            # writes data; closing it releases the lock, even after errors.
+            conn.execute("BEGIN IMMEDIATE")
+        except sqlite3.Error as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise ScanFailure("history preparation is busy; try again") from exc
+            raise ScanFailure("history preparation lock could not be acquired") from exc
+        yield
+    finally:
+        conn.close()
 
 
 def _connect(path: Path) -> sqlite3.Connection:
