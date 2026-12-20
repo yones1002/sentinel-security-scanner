@@ -57,15 +57,23 @@ def _check_assets(wheel: Path, sdist: Path) -> None:
         )
 
 
-def _run(*args: str | Path, cwd: Path, env: dict[str, str]) -> str:
+def _run(
+    *args: str | Path,
+    cwd: Path,
+    env: dict[str, str],
+    expected_status: int = 0,
+    stderr_contains: str | None = None,
+) -> str:
     result = subprocess.run(
         args, cwd=cwd, env=env, capture_output=True, text=True, timeout=180, check=False,
     )
     _require(
-        result.returncode == 0,
-        f"{args[0]} {list(args[1:])} exited {result.returncode}\n"
+        result.returncode == expected_status,
+        f"{args[0]} {list(args[1:])} exited {result.returncode}, expected {expected_status}\n"
         f"{result.stdout}\n{result.stderr}",
     )
+    if stderr_contains is not None:
+        _require(stderr_contains in result.stderr, f"missing diagnostic: {result.stderr}")
     return result.stdout
 
 
@@ -85,45 +93,72 @@ def _check_installed(archive: Path, workspace: Path) -> None:
     executable_dir = environment / ("Scripts" if os.name == "nt" else "bin")
     python = executable_dir / ("python.exe" if os.name == "nt" else "python")
     cli = executable_dir / ("sentinel.exe" if os.name == "nt" else "sentinel")
-    _run(python, "-I", "-m", "pip", "install", f"{archive}[html]", cwd=workspace, env=env)
+    install = (python, "-I", "-m", "pip", "install")
+    _run(*install, archive, cwd=workspace, env=env)
+    _run(python, "-I", "-m", "pip", "check", cwd=workspace, env=env)
 
     # The smoke scan must not pick up optional binaries from the CI host.
     binless = workspace / "no-scanners"
     binless.mkdir()
-    env["PATH"] = str(binless)
-    version = _run(cli, "version", cwd=workspace, env=env)
-    installed_version = _run(python, "-I", "-m", "sentinel", "version", cwd=workspace, env=env)
+    scan_env = {**env, "PATH": str(binless)}
+    version = _run(cli, "version", cwd=workspace, env=scan_env)
+    installed_version = _run(python, "-I", "-m", "sentinel", "version", cwd=workspace, env=scan_env)
     _require(bool(version.strip()) and version == installed_version, "entry point versions differ")
     _run(
         python, "-I", "-c",
-        "import sys; from pathlib import Path; import sentinel; "
+        "import sys; from importlib.util import find_spec; from pathlib import Path; "
+        "import sentinel; "
         "from sentinel.sandbox.docker_runner import image_references; "
         "assert Path(sentinel.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()); "
-        "assert set(image_references()) == {'python', 'php', 'node'}",
+        "assert set(image_references()) == {'python', 'php', 'node'}; "
+        "assert find_spec('jinja2') is None, 'base install unexpectedly includes Jinja2'; "
+        "assert find_spec('docker') is None, 'base install unexpectedly includes Docker SDK'",
         cwd=workspace,
-        env=env,
+        env=scan_env,
     )
 
     json_path = workspace / "report.json"
     html_path = workspace / "report.html"
     base = (cli, "scan", str(fixture))
-    _run(*base, "--history", "--format", "json", "--output", json_path, cwd=workspace, env=env)
-    _run(*base, "--format", "html", "--output", html_path, cwd=workspace, env=env)
+    db = Path(scan_env["XDG_DATA_HOME"]) / "sentinel" / "history.db"
+    _run(
+        *base, "--history", "--format", "html", "--output", html_path,
+        cwd=workspace, env=scan_env, expected_status=1, stderr_contains="install sentinel[html]",
+    )
+    _require(not html_path.exists() and not db.exists(), "failed HTML request left files behind")
+    _run(
+        *base, "--history", "--compare", "missing-baseline", "--output", json_path,
+        cwd=workspace, env=scan_env, expected_status=1,
+        stderr_contains="unknown scan_id: missing-baseline",
+    )
+    _require(not json_path.exists() and not db.exists(), "invalid comparison left files behind")
+
+    markdown = _run(*base, cwd=workspace, env=scan_env)
+    _require("# Sentinel scan" in markdown and ".env" in markdown, "base Markdown scan failed")
+    _require(not db.exists(), "default scan created history")
+    _run(*base, "--history", "--format", "json", "--output", json_path, cwd=workspace, env=scan_env)
     json_text = json_path.read_text(encoding="utf-8")
-    html_text = html_path.read_text(encoding="utf-8")
     report = json.loads(json_text)
     _require(
         any(row["location"]["path"] == ".env" for row in report["findings"]),
         "installed static scanner did not report the fixture's .env filename",
     )
+    # Upgrade the same installation with only the HTML extra, then verify HTML and comparison.
+    _run(*install, f"{archive}[html]", cwd=workspace, env=env)
+    _run(python, "-I", "-m", "pip", "check", cwd=workspace, env=env)
+    _run(*base, "--format", "html", "--output", html_path, cwd=workspace, env=scan_env)
+    html_text = html_path.read_text(encoding="utf-8")
     _require(html_text.startswith("<!DOCTYPE html>"), "installed HTML renderer did not render HTML")
-    _require(_FIXTURE_MARKER not in json_text + html_text, "fixture contents leaked into a report")
+    _require(
+        _FIXTURE_MARKER not in markdown + json_text + html_text,
+        "fixture contents leaked into a report",
+    )
 
     (fixture / ".env").unlink()
     comparison_path = workspace / "comparison.html"
     _run(
         *base, "--compare", report["scan_id"], "--format", "html", "--output", comparison_path,
-        cwd=workspace, env=env,
+        cwd=workspace, env=scan_env,
     )
     comparison = comparison_path.read_text(encoding="utf-8")
     fingerprint = next(
@@ -138,12 +173,11 @@ def _check_installed(archive: Path, workspace: Path) -> None:
     )
     _require(_FIXTURE_MARKER not in comparison, "fixture contents leaked into comparison")
 
-    history = _run(cli, "history", "list", cwd=workspace, env=env)
-    db = Path(env["XDG_DATA_HOME"]) / "sentinel" / "history.db"
+    history = _run(cli, "history", "list", cwd=workspace, env=scan_env)
     db_bytes = db.read_bytes()
     preview = _run(
         cli, "history", "prune", "--older-than", "30", "--dry-run",
-        cwd=workspace, env=env,
+        cwd=workspace, env=scan_env,
     )
     _require(report["scan_id"] in history, "history does not contain the scan")
     _require(preview.strip() == "Would prune 0 scan(s).", "unexpected history preview")
@@ -152,7 +186,7 @@ def _check_installed(archive: Path, workspace: Path) -> None:
         for path in (json_path, html_path, comparison_path, db):
             _require(stat.S_IMODE(path.stat().st_mode) == 0o600, f"{path.name} is not private")
 
-    print(f"PASS: {archive.name}; package data, installed CLI, reports and history", flush=True)
+    print(f"PASS: {archive.name}; package data, base install, HTML extra, comparison and history", flush=True)
 
 
 def main() -> None:

@@ -83,6 +83,14 @@ Updated 2026-12-20. This is a snapshot, not a substitute for the
   or saving history. A missing baseline does not create a database, and
   pruning during an active scan does not invalidate its loaded baseline.
 
+## Base-package release check
+
+- Each archive is installed without extras first. Markdown and JSON scans
+  work without Jinja2 or the Docker SDK. An HTML request without its extra
+  and an invalid comparison baseline are rejected without creating a
+  report or history file. Then the same install adds the HTML extra and
+  verifies rendered HTML and comparisons.
+
 ## Next step
 
 The shutdown fix is integrated in PR #27. The architecture sequences the
