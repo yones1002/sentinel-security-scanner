@@ -193,9 +193,12 @@ def report_command(
 
 
 @history_app.command(name="list")
-def history_list_command() -> None:
+def history_list_command(
+    report_format: Annotated[str, typer.Option("--format", help="Output format: tsv or json.")] = "tsv",
+    limit: Annotated[int | None, typer.Option("--limit", min=1, help="Show at most N scans.")] = None,
+) -> None:
     """List stored scans, newest first."""
-    _finish(_list_history)
+    _finish(lambda: _list_history(report_format=report_format, limit=limit))
 
 
 @history_app.command(name="prune")
@@ -207,8 +210,24 @@ def history_prune_command(
     _finish(lambda: _prune_history(older_than, dry_run=dry_run))
 
 
-def _list_history() -> int:
+def _list_history(*, report_format: str, limit: int | None) -> int:
+    if report_format not in {"tsv", "json"}:
+        raise UsageError(f"unknown history format: {report_format}; use tsv or json")
     scans = list_history()
+    if limit is not None:
+        scans = scans[:limit]
+    if report_format == "json":
+        rows = [
+            {
+                "scan_id": scan.scan_id,
+                "started_at": scan.started_at.isoformat(),
+                "target": scan.target,
+                "finding_count": scan.finding_count,
+            }
+            for scan in scans
+        ]
+        typer.echo(json.dumps(rows, ensure_ascii=False))
+        return 0
     typer.echo("scan_id\tstarted_at\ttarget\tfinding_count")
     for scan in scans:
         target = json.dumps(scan.target, ensure_ascii=False)

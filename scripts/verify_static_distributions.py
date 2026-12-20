@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import venv
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -175,6 +176,20 @@ def _check_installed(archive: Path, workspace: Path) -> None:
 
     history = _run(cli, "history", "list", cwd=workspace, env=scan_env)
     db_bytes = db.read_bytes()
+    history_json = json.loads(_run(
+        cli, "history", "list", "--format", "json", "--limit", "1",
+        cwd=workspace, env=scan_env,
+    ))
+    _require(
+        len(history_json) == 1
+        and history_json[0]["scan_id"] == report["scan_id"]
+        and history_json[0]["target"] == report["target"]
+        and history_json[0]["finding_count"] == len(report["findings"])
+        and datetime.fromisoformat(history_json[0]["started_at"])
+        == datetime.fromisoformat(report["started_at"]),
+        "JSON history does not contain exactly the saved scan",
+    )
+    _require(db.read_bytes() == db_bytes, "JSON history listing changed the database")
     preview = _run(
         cli, "history", "prune", "--older-than", "30", "--dry-run",
         cwd=workspace, env=scan_env,

@@ -879,6 +879,69 @@ def test_history_list_does_not_migrate_or_remove_a_pending_copy(
     assert not path.with_suffix(".db.prepare-lock").exists()
 
 
+def test_history_list_json_and_limit_preserve_utc_order_and_do_not_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    store = open_history()
+    tied = datetime(2026, 12, 20, 10, tzinfo=UTC)
+    later = tied + timedelta(microseconds=1)
+    target = "/products/پروژه\tline\n"
+    first_id = "00000000-0000-4000-8000-000000000001"
+    second_id = "00000000-0000-4000-8000-000000000002"
+    newest_id = "00000000-0000-4000-8000-000000000003"
+    # The raw ISO strings have a different order than the actual UTC instants.
+    minus_three = timezone(-timedelta(hours=3))
+    plus_three = timezone(timedelta(hours=3))
+    for scan_id, stamp in (
+        (second_id, tied.astimezone(plus_three)),
+        (first_id, tied),
+        (newest_id, later.astimezone(minus_three)),
+    ):
+        report = _report(_finding(), scan_id=scan_id).model_copy(update={
+            "target": target, "started_at": stamp, "finished_at": stamp,
+        })
+        store.save(report, _config())
+    original = store.path.read_bytes()
+
+    result = runner.invoke(app, ["history", "list", "--format", "json", "--limit", "2"])
+    assert result.exit_code == 0, result.stderr
+    assert json.loads(result.stdout) == [
+        {"scan_id": newest_id, "started_at": later.isoformat(), "target": target, "finding_count": 1},
+        {"scan_id": first_id, "started_at": tied.isoformat(), "target": target, "finding_count": 1},
+    ]
+
+    tsv = runner.invoke(app, ["history", "list"])
+    limited = runner.invoke(app, ["history", "list", "--limit", "2"])
+    assert tsv.exit_code == limited.exit_code == 0
+    assert len(tsv.stdout.splitlines()) == 4
+    assert tsv.stdout.splitlines()[0] == "scan_id\tstarted_at\ttarget\tfinding_count"
+    assert limited.stdout.splitlines() == tsv.stdout.splitlines()[:3]
+    assert store.path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "flags,status,expected",
+    [
+        (["--format", "json"], 0, None),
+        (["--limit", "0"], 1, "--limit"),
+        (["--format", "other"], 1, "unknown history format"),
+    ],
+)
+def test_history_list_options_do_not_create_a_missing_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    flags: list[str], status: int, expected: str | None,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    result = runner.invoke(app, ["history", "list", *flags])
+    assert result.exit_code == status
+    if expected is None:
+        assert json.loads(result.stdout) == []
+    else:
+        assert expected in result.stderr
+    assert not default_history_path().exists()
+
+
 def test_history_prune_uses_absolute_cutoff_and_cascades(tmp_path: Path) -> None:
     store = HistoryStore(tmp_path / "sentinel" / "history.db")
     cutoff = datetime(2026, 11, 18, 12, tzinfo=UTC)

@@ -11,7 +11,8 @@ Version `0.1.0` is reserved for the completed milestone 1 static preview describ
 ### Added
 
 - Local SQLite history listing, age-based pruning, and read-only retention
-  preview. Pruning does not modify scanned projects.
+  preview. History listing also supports JSON output and a limit on the
+  number of entries printed. Pruning does not modify scanned projects.
 - Offline HTML reports with the optional HTML extra, including comparison
   against a saved baseline and summaries of resolved findings.
 - Opt-in Semgrep local rules via `--semgrep-config` and full offline

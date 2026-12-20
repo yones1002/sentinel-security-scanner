@@ -13,6 +13,7 @@ Sentinel is a local defensive security scanner for project trees the operator ow
 - Comparisons do not label an unmatched finding new or resolved unless its scanner ran successfully on the side where the finding is missing. Check the limitations in the report; changed scan inputs or rules can still affect the result.
 - `sentinel report --scan-id ID` loads a stored report. `--compare OTHER_ID`, `--format json`, and `--output PATH` are supported.
 - `sentinel history list` prints stored scan IDs, UTC start times, targets, and finding counts.
+  Add `--format json --limit 10` for the ten newest entries as a JSON array.
 - `sentinel history prune --older-than DAYS` permanently deletes stored scans (and their findings) strictly older than the requested age. It does not modify scanned projects.
 - Add `--dry-run` to see how many scans would be deleted without modifying the history database.
 
