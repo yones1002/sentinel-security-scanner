@@ -1,7 +1,7 @@
 """Explicit scanner registration.
 
 Registration does not read entry points. Surface, Semgrep, OSV-Scanner, Trivy,
-Bandit, JSON, Markdown, and HTML are registered here. ``builtin_scanners`` applies the timeout
+Bandit, passive HTTP, JSON, Markdown, and HTML are registered here. ``builtin_scanners`` applies the timeout
 ceiling. The engine does not clamp a timeout that reaches ``run_scan`` directly.
 """
 
@@ -15,6 +15,7 @@ from sentinel.reports.json_report import JsonReportRenderer
 from sentinel.reports.markdown_report import MarkdownReportRenderer
 from sentinel.scanners.bandit import BanditScanner
 from sentinel.scanners.osv import OsvScanner
+from sentinel.scanners.passive_http import PassiveHttpScanner
 from sentinel.scanners.semgrep import SemgrepScanner
 from sentinel.scanners.surface import SurfaceScanner
 from sentinel.scanners.trivy import TrivyScanner
@@ -24,13 +25,14 @@ _DYNAMIC_TIMEOUT_S = 180
 
 
 def builtin_scanners() -> tuple[Scanner, ...]:
-    """Return surface, semgrep, osv, trivy, and bandit, in that order."""
+    """Return the built-in scanners in stable registration order."""
     selected: tuple[Scanner, ...] = (
         SurfaceScanner(),
         SemgrepScanner(),
         OsvScanner(),
         TrivyScanner(),
         BanditScanner(),
+        PassiveHttpScanner(),
     )
     enforce_registration(selected)
     return selected

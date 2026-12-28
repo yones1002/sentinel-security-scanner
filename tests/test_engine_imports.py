@@ -86,6 +86,8 @@ def test_protocols_and_registry_stay_leaves() -> None:
         "sentinel.scanners.trivy.TrivyScanner",
         "sentinel.scanners.bandit",
         "sentinel.scanners.bandit.BanditScanner",
+        "sentinel.scanners.passive_http",
+        "sentinel.scanners.passive_http.PassiveHttpScanner",
     }
     leaked_registry = [
         name

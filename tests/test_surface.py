@@ -107,7 +107,7 @@ def test_skip_names_match_the_detector() -> None:
     assert SKIP_DIRECTORY_NAMES == _SKIP_DIRS
 
 
-def test_registry_lists_surface_semgrep_osv_trivy_and_bandit() -> None:
+def test_registry_lists_builtin_scanners() -> None:
     scanners = builtin_scanners()
     assert [item.name for item in scanners] == [
         "surface",
@@ -115,6 +115,7 @@ def test_registry_lists_surface_semgrep_osv_trivy_and_bandit() -> None:
         "osv",
         "trivy",
         "bandit",
+        "passive-http",
     ]
     assert [item.format_id for item in renderers()] == ["json", "markdown", "html"]
     scanner = scanners[0]

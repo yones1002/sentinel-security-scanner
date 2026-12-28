@@ -2276,6 +2276,7 @@ Ordered, independently reviewable pull requests. Each PR is tagged with its mile
 - **Files:** `src/sentinel/scanners/admit.py`, `src/sentinel/scanners/passive_http.py`, `pyproject.toml` (HTTP dependency in existing `dast` extra), `tests/test_passive_http.py`, `tests/test_admit.py`.
 - **Depends on:** PR 22.
 - **Description:** `classify_request` and the closed denylist. Default deny: send only `read_candidate` GET or HEAD on the fixed path list. `ambiguous` and `state_changing` are withheld and are not findings. `--confirm-ambiguous-reads` is default off in the scanner config and is tested with the mock transport; it does not send `state_changing` or POST. Header allowlist, cookie flags without values, one CORS origin, fixed path list. Connect 5s and read 10s sit inside the 30s per-request ceiling. Scanner `timeout_s` is 180. Assert `SUPERSECRET` and `Bearer` never appear. Read `ctx.dynamic_session` only. Do not wire the CLI flag yet. Register the scanner.
+- **Transport boundary:** PR 23 injects an HTTPX transport for tests and does not enable real HTTP transport or network connections. PR 24 owns the production transport and must enforce the `ctx.pinned_address` connection contract before URL mode is enabled.
 
 ### PR 24 — Enable authorized URL mode
 
