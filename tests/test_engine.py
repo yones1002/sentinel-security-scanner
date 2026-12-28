@@ -994,6 +994,7 @@ def test_registration_ceiling_and_empty_builtins() -> None:
         "osv",
         "trivy",
         "bandit",
+        "passive-http",
     ]
     assert registered[0].scope == ScannerScope.ROOT
     assert registered[0].modes == frozenset({"static"})
